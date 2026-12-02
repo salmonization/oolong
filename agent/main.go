@@ -158,8 +158,10 @@ func NewAgent(
 	return a, nil
 }
 
-// Run runs the main loop until ctx is canceled, performing an immediate sync on start.
+// Run boots from last-sync.json if present, performs an immediate sync, and
+// runs the main loop until ctx is canceled.
 func (a *Agent) Run(ctx context.Context) {
+	a.BootstrapFromLastSync(ctx)
 	a.SyncOnce(ctx)
 
 	localTicker := time.NewTicker(a.localTick)
@@ -180,6 +182,25 @@ func (a *Agent) Run(ctx context.Context) {
 			syncTimer.Reset(a.syncInterval)
 		}
 	}
+}
+
+// BootstrapFromLastSync loads last-sync.json if present and applies it
+// (rendering configs, enforcing local quotas, and starting subprocesses)
+// so proxies come up even when dash is unreachable at boot.
+func (a *Agent) BootstrapFromLastSync(ctx context.Context) {
+	cached, err := LoadLastSync(a.lastSyncPath())
+	if err != nil {
+		a.logger.Printf("load last-sync.json failed: %v", err)
+		return
+	}
+	if cached == nil {
+		return
+	}
+	a.applySyncState(ctx, cached.Nodes, cached.Users)
+}
+
+func (a *Agent) lastSyncPath() string {
+	return filepath.Join(a.cfg.StateDir, "last-sync.json")
 }
 
 // Shutdown drains stats from running subprocesses into state.json and stops them.
@@ -214,7 +235,7 @@ func (a *Agent) LocalTick(ctx context.Context) {
 }
 
 // SyncOnce drains stats, seals a batch if needed, posts to dash, handles 409 once,
-// updates state.json, and applies returned node configurations.
+// updates state.json and last-sync.json, and applies returned node configurations.
 func (a *Agent) SyncOnce(ctx context.Context) {
 	for _, rt := range a.runtimes() {
 		if rt.proc.IsRunning() {
@@ -276,11 +297,23 @@ func (a *Agent) SyncOnce(ctx context.Context) {
 		a.logger.Printf("dash warning: %s", msg)
 	}
 
-	a.lastUsers = resp.Users
-	active := FilterActiveUsers(resp.Users, a.store.UnackedUsageByUID())
+	cached := &LastSync{
+		Nodes: resp.Nodes,
+		Users: resp.Users,
+	}
+	if err := SaveLastSync(a.lastSyncPath(), cached); err != nil {
+		a.logger.Printf("save last-sync.json failed: %v", err)
+	}
 
-	nodesByID := make(map[string]SyncNode, len(resp.Nodes))
-	for _, n := range resp.Nodes {
+	a.applySyncState(ctx, resp.Nodes, resp.Users)
+}
+
+func (a *Agent) applySyncState(ctx context.Context, nodes []SyncNode, users []SyncUser) {
+	a.lastUsers = users
+	active := FilterActiveUsers(users, a.store.UnackedUsageByUID())
+
+	nodesByID := make(map[string]SyncNode, len(nodes))
+	for _, n := range nodes {
 		nodesByID[n.ID] = n
 	}
 

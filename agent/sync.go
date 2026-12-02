@@ -242,6 +242,42 @@ func FilterActiveUsers(users []SyncUser, unacked map[string]int64) []SyncUser {
 	return active
 }
 
+// LastSync caches the nodes and users from the latest successful dash sync
+// so the agent can start subprocesses on boot even if dash is unreachable.
+type LastSync struct {
+	Nodes []SyncNode `json:"nodes"`
+	Users []SyncUser `json:"users"`
+}
+
+// LoadLastSync reads last-sync.json from path, returning (nil, nil) if absent.
+func LoadLastSync(path string) (*LastSync, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read last-sync %s: %w", path, err)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil
+	}
+	var out LastSync
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("parse last-sync %s: %w", path, err)
+	}
+	return &out, nil
+}
+
+// SaveLastSync atomically writes last-sync.json with mode 0600.
+func SaveLastSync(path string, ls *LastSync) error {
+	data, err := json.MarshalIndent(ls, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal last-sync: %w", err)
+	}
+	data = append(data, '\n')
+	return atomicWriteFile(path, data, 0o600)
+}
+
 // Versions reports installed binary versions in sync requests.
 type Versions struct {
 	Agent   string `json:"agent"`

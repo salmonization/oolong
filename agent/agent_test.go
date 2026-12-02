@@ -326,3 +326,157 @@ func TestAgentFullLoopWithFakeDash(t *testing.T) {
 		t.Fatal("expected tuic still running")
 	}
 }
+
+func TestAgentBootsFromLastSyncWhenDashUnreachable(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeFakeProxyScript(t, dir)
+
+	dash := newFakeDash("offline-boot-token")
+	dash.nodes = []SyncNode{
+		{
+			ID:       "us-boot-vless",
+			Status:   "on",
+			Revision: 3,
+			Port:     14431,
+			VLESS: &VLESSNodeConfig{
+				ServerNames: []string{"example.com"},
+				Dest:        "127.0.0.1:8443",
+				Xver:        1,
+				ShortIDs:    []string{"6ba85179e30d4fc2"},
+			},
+		},
+		{
+			ID:       "us-boot-tuic",
+			Status:   "on",
+			Revision: 2,
+			Port:     18441,
+			TUIC: &TUICNodeConfig{
+				ServerName:        "example.com",
+				CongestionControl: "bbr",
+			},
+		},
+	}
+	dash.users = []SyncUser{
+		{
+			UID:       "02001",
+			UUID:      "8f1c9a2e-3b4d-4e5f-8a6b-7c8d9e0f1a2b",
+			Remaining: int64Ptr(500),
+		},
+		{
+			UID:       "legacy-1",
+			UUID:      "fc4c1111-2222-4333-8444-555566667777",
+			Remaining: nil,
+		},
+	}
+
+	srv := httptest.NewServer(dash)
+	cfg := &Config{
+		Dash:       srv.URL,
+		Token:      "offline-boot-token",
+		Nodes:      NodesConfig{VLESS: "us-boot-vless", TUIC: "us-boot-tuic"},
+		XrayBin:    bin,
+		SingboxBin: bin,
+		XrayAPI:    "127.0.0.1:10085",
+		SingboxAPI: "127.0.0.1:10086",
+		StateDir:   dir,
+	}
+
+	ctx := context.Background()
+	var logBuf bytes.Buffer
+	syncClient1 := NewSyncClient(srv.URL, cfg.Token, srv.Client())
+	agent1, err := NewAgent(ctx, cfg, syncClient1, &logBuf)
+	if err != nil {
+		t.Fatalf("NewAgent #1: %v", err)
+	}
+	for _, rt := range agent1.runtimes() {
+		fs := &fakeStatsClient{}
+		rt.stats = fs
+		rt.proc.Stats = fs
+		rt.proc.HealthTimeout = 200 * time.Millisecond
+		rt.proc.HealthPoll = 25 * time.Millisecond
+	}
+
+	// First sync succeeds and writes last-sync.json (0600).
+	agent1.SyncOnce(ctx)
+	agent1.Shutdown()
+
+	lastSyncPath := filepath.Join(dir, "last-sync.json")
+	info, err := os.Stat(lastSyncPath)
+	if err != nil {
+		t.Fatalf("last-sync.json missing after sync: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("last-sync.json perm = %o, want 0600", perm)
+	}
+
+	// Record unacked usage exceeding 02001's remaining=500 before restart.
+	if err := agent1.store.AddPending("us-boot-vless", map[string]TrafficDelta{
+		"02001": {Up: 300, Down: 300},
+	}); err != nil {
+		t.Fatalf("AddPending: %v", err)
+	}
+
+	// Shut down dash so it is completely unreachable on restart.
+	srv.Close()
+
+	// Fresh agent starts with unreachable dash and runs Run().
+	syncClient2 := NewSyncClient(srv.URL, cfg.Token, srv.Client())
+	agent2, err := NewAgent(ctx, cfg, syncClient2, &logBuf)
+	if err != nil {
+		t.Fatalf("NewAgent #2: %v", err)
+	}
+	for _, rt := range agent2.runtimes() {
+		fs := &fakeStatsClient{}
+		rt.stats = fs
+		rt.proc.Stats = fs
+		rt.proc.HealthTimeout = 200 * time.Millisecond
+		rt.proc.HealthPoll = 25 * time.Millisecond
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		agent2.Run(runCtx)
+	}()
+
+	// Wait until both subprocesses are running from last-sync.json.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if agent2.vless.proc.IsRunning() && agent2.tuic.proc.IsRunning() {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !agent2.vless.proc.IsRunning() || !agent2.tuic.proc.IsRunning() {
+		cancel()
+		<-done
+		t.Fatalf(
+			"boot from last-sync.json failed (vless=%v tuic=%v); logs:\n%s",
+			agent2.vless.proc.IsRunning(),
+			agent2.tuic.proc.IsRunning(),
+			logBuf.String(),
+		)
+	}
+
+	// Verify local quota was enforced during boot from last-sync.json.
+	xrayJSON, err := os.ReadFile(filepath.Join(dir, "xray.json"))
+	if err != nil {
+		cancel()
+		<-done
+		t.Fatal(err)
+	}
+	if strings.Contains(string(xrayJSON), `"02001"`) {
+		cancel()
+		<-done
+		t.Fatalf("over-quota user 02001 not excluded on boot from last-sync.json")
+	}
+	if !strings.Contains(string(xrayJSON), `"legacy-1"`) {
+		cancel()
+		<-done
+		t.Fatalf("allowed user legacy-1 missing on boot from last-sync.json")
+	}
+
+	cancel()
+	<-done
+}
