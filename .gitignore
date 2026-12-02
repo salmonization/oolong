@@ -14,3 +14,7 @@ agent/oolong-linux-*
 chatroom.sql
 chatroom.db
 import.sql
+
+# bench: local D1 and mihomo geo data
+bench/.state/
+bench/.mihomo/

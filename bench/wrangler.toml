@@ -1,0 +1,40 @@
+# Worker config for the bench (README.md). It builds the dash in ../dash
+# against its own D1, so the bench never touches a real deployment.
+# The top level is the local run; [env.a] and [env.b] are the staging
+# Workers oolong-bench-a and oolong-bench-b.
+
+name = "oolong-bench"
+main = "../dash/src/index.ts"
+compatibility_date = "2025-01-01"
+
+[[rules]]
+type = "Text"
+globs = ["**/*.yaml"]
+fallthrough = true
+
+[vars]
+SITE_NAME = "oolong bench"
+MAIL_FROM = "oolong bench <noreply@example.com>"
+SOURCE_URL = "https://github.com/salmonization/oolong"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "oolong-bench"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "../dash/migrations"
+
+[env.a]
+workers_dev = true
+vars = { SITE_NAME = "oolong bench", MAIL_FROM = "oolong bench <noreply@example.com>", SOURCE_URL = "https://github.com/salmonization/oolong" }
+d1_databases = [
+  { binding = "DB", database_name = "oolong-bench-a", database_id = "REPLACE_WITH_ID", migrations_dir = "../dash/migrations" },
+]
+observability = { logs = { enabled = true, invocation_logs = true } }
+
+[env.b]
+workers_dev = true
+vars = { SITE_NAME = "oolong bench", MAIL_FROM = "oolong bench <noreply@example.com>", SOURCE_URL = "https://github.com/salmonization/oolong" }
+d1_databases = [
+  { binding = "DB", database_name = "oolong-bench-b", database_id = "REPLACE_WITH_ID", migrations_dir = "../dash/migrations" },
+]
+observability = { logs = { enabled = true, invocation_logs = true } }
