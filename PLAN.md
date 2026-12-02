@@ -97,12 +97,24 @@ T2a 的审查（2026-12-02）发现的问题。不阻塞 T2b、T4、T6。
 
 1. 2FA 尝试次数（§6.2、§6.4）。schema 的改动写在新的 `migrations/0002_totp_lockout.sql` 中，不修改 `0001_init.sql`。
 2. 补测试：会话过期后被拒绝；已禁用账号的旧会话被拒绝；2FA 第二步拒绝已禁用的用户。
-3. ISSUES.md 中已经解决、并且涉及 dash-core 的条目。
+3. ISSUES.md 中已经解决、并且涉及 dash-core 的条目。移到 T2a.2。
 
 完成标准：
 
 - 去掉上面每一项检查后，至少一个测试失败。
 - `tsc --noEmit`、`gts lint`、`prettier --check`、测试都通过。
+
+### T2a.2 dash-core 修复（分支 `dash-core`，ISSUES.md "2FA 锁定可以被并发请求绕过"决定后开始）
+
+T2a.1 的审查（2026-12-02）发现的问题。
+
+1. 按 ISSUES.md 的决定修改 2FA 尝试次数的实现（§6.4）。
+2. 补测试：
+   - 并发提交错误的码之后，锁仍然有效，正确的码也被拒绝。
+   - 用恢复码校验成功后，计数清零。
+3. ISSUES.md 中已经解决、并且涉及 dash-core 的条目。
+
+完成标准：同 T2a.1。
 
 ### B bench（设计会话，路径 `bench/`，T2b 下发前完成）
 
@@ -216,6 +228,7 @@ T2b 的裁判。由设计会话编写，不交给参加比较的会话。只使�
    - 跨月：改写 `period` 模拟进入下一个月。
    - 轮换 agent token：旧 token 返回 401。
    - 停掉 dash 后重启 VPS：代理用 `last-sync.json` 照常启动（§4.3）。
+   - 新增一个用户：记录已连接的 VLESS 和 TUIC 客户端各自多久恢复（§4.5）。
 
 发现的问题变成对应分支的修复任务。
 
@@ -228,10 +241,11 @@ T2b 的裁判。由设计会话编写，不交给参加比较的会话。只使�
 ## 当前
 
 - P0：完成。
-- T2a、T3：审查通过，已合并（2026-12-02）。合并时设计会话修了 release.yml 的两处（WORKFLOW.md "审查"）。
-- T1：审查发现两处必须修的问题，退回做 T1.1。
+- T1（含 T1.1）、T2a（含 T2a.1）、T3：审查通过，已合并（2026-12-02）。合并时设计会话修了 release.yml 的两处和 agent 集成测试的一处（WORKFLOW.md "审查"）。
+- CI 检查 agent、dash 和 install.sh。
+- agent 在 P3 之前没有新任务。
 - 下一步：
-  - maintainer 下发 T1.1 和 T2a.1。
+  - maintainer 决定 ISSUES.md 中的"2FA 锁定可以被并发请求绕过"，然后下发 T2a.2。
   - 设计会话编写 B。B 提交后，下发 T2b 的两个会话。
   - T4、T6 现在可以开始。
-  - maintainer 决定 ISSUES.md 中待处理的条目。
+  - maintainer 决定 ISSUES.md 中其他待处理的条目。
