@@ -52,11 +52,17 @@ jobs:
         run: |
           mkdir -p out
           OUT_DIR="$PWD/out"
+          # The agent reports this version in every sync (DESIGN.md §9.2).
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="dev-${GITHUB_SHA:0:7}"
+          fi
           cd agent
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build \
               -trimpath \
-              -ldflags="-s -w" \
+              -ldflags="-s -w -X main.version=${VERSION}" \
               -o "${OUT_DIR}/oolong-linux-${arch}" \
               .
           done
@@ -204,6 +210,9 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          # This job has no checkout, so gh cannot find the repository
+          # from a git remote.
+          GH_REPO: ${{ github.repository }}
           SINGBOX_TAG: ${{ needs.build-singbox.outputs.tag }}
           SINGBOX_COMMIT: ${{ needs.build-singbox.outputs.commit }}
         run: |
