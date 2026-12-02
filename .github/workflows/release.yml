@@ -1,0 +1,235 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      singbox_version:
+        description: "Upstream SagerNet/sing-box tag (leave empty for default)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  DEFAULT_SINGBOX_VERSION: v1.14.7
+
+jobs:
+  build-oolong:
+    name: Build oolong
+    runs-on: ubuntu-latest
+    outputs:
+      built: ${{ steps.check.outputs.built }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Check agent module
+        id: check
+        run: |
+          if [ -f agent/go.mod ]; then
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            echo "::warning::agent/go.mod not found; skipping oolong build in workflow_dispatch dry run"
+            echo "built=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::agent/go.mod not found"
+            exit 1
+          fi
+
+      - name: Set up Go
+        if: steps.check.outputs.built == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: agent/go.mod
+          cache: false
+
+      - name: Build oolong (linux amd64 and arm64)
+        if: steps.check.outputs.built == 'true'
+        run: |
+          mkdir -p out
+          OUT_DIR="$PWD/out"
+          # The agent reports this version in every sync (DESIGN.md §9.2).
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="dev-${GITHUB_SHA:0:7}"
+          fi
+          cd agent
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build \
+              -trimpath \
+              -ldflags="-s -w -X main.version=${VERSION}" \
+              -o "${OUT_DIR}/oolong-linux-${arch}" \
+              .
+          done
+          ls -lh "$OUT_DIR"
+
+      - name: Upload oolong binaries
+        if: steps.check.outputs.built == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: oolong-binaries
+          path: out/oolong-linux-*
+          retention-days: 1
+
+  build-singbox:
+    name: Build sing-box
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.clone.outputs.tag }}
+      commit: ${{ steps.clone.outputs.commit }}
+    steps:
+      - name: Resolve and clone SagerNet/sing-box
+        id: clone
+        env:
+          INPUT_SINGBOX_VERSION: ${{ inputs.singbox_version }}
+        run: |
+          SINGBOX_TAG="${INPUT_SINGBOX_VERSION:-$DEFAULT_SINGBOX_VERSION}"
+          if ! printf '%s\n' "$SINGBOX_TAG" | grep -Eq '^v[0-9A-Za-z._-]+$'; then
+            echo "::error::invalid sing-box tag: ${SINGBOX_TAG}"
+            exit 1
+          fi
+          git clone --depth 1 --branch "$SINGBOX_TAG" \
+            https://github.com/SagerNet/sing-box.git sing-box
+          SINGBOX_COMMIT="$(git -C sing-box rev-parse HEAD)"
+          echo "tag=${SINGBOX_TAG}" >> "$GITHUB_OUTPUT"
+          echo "commit=${SINGBOX_COMMIT}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: sing-box/go.mod
+          cache: false
+
+      - name: Build sing-box (with_quic, with_v2ray_api)
+        env:
+          SINGBOX_TAG: ${{ steps.clone.outputs.tag }}
+          SINGBOX_COMMIT: ${{ steps.clone.outputs.commit }}
+        run: |
+          mkdir -p out
+          OUT_DIR="$PWD/out"
+          SINGBOX_VER="${SINGBOX_TAG#v}"
+          cd sing-box
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build \
+              -trimpath \
+              -tags "with_quic with_v2ray_api" \
+              -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=${SINGBOX_VER}' -s -w -buildid=" \
+              -o "${OUT_DIR}/sing-box-linux-${arch}" \
+              ./cmd/sing-box
+          done
+          "${OUT_DIR}/sing-box-linux-amd64" version
+          cat > "${OUT_DIR}/SINGBOX_SOURCE.txt" <<EOF
+          Upstream repository: https://github.com/SagerNet/sing-box
+          Upstream tag: ${SINGBOX_TAG}
+          Upstream commit: ${SINGBOX_COMMIT}
+          Source archive: https://github.com/SagerNet/sing-box/archive/refs/tags/${SINGBOX_TAG}.tar.gz
+          Build tags: with_quic with_v2ray_api
+          License: GPL-3.0-or-later (see LICENSE in the upstream repository)
+          EOF
+          ls -lh "$OUT_DIR"
+
+      - name: Upload sing-box binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: singbox-binaries
+          path: |
+            out/sing-box-linux-*
+            out/SINGBOX_SOURCE.txt
+          retention-days: 1
+
+  package:
+    name: Assemble release assets
+    needs:
+      - build-oolong
+      - build-singbox
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download oolong binaries
+        if: needs.build-oolong.outputs.built == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: oolong-binaries
+          path: dist
+
+      - name: Download sing-box binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: singbox-binaries
+          path: dist
+
+      - name: Assemble assets and SHA256SUMS
+        run: |
+          cp deploy/install.sh dist/install.sh
+          chmod 0755 dist/install.sh
+          for f in dist/oolong-linux-* dist/sing-box-linux-*; do
+            if [ -f "$f" ]; then
+              chmod 0755 "$f"
+            fi
+          done
+          (
+            cd dist
+            LC_ALL=C sha256sum -- * > ../SHA256SUMS
+          )
+          mv SHA256SUMS dist/SHA256SUMS
+          (
+            cd dist
+            sha256sum -c SHA256SUMS
+          )
+          cat dist/SHA256SUMS
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: oolong-release
+          path: dist/
+
+  publish:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs:
+      - build-singbox
+      - package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: oolong-release
+          path: dist
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # This job has no checkout, so gh cannot find the repository
+          # from a git remote.
+          GH_REPO: ${{ github.repository }}
+          SINGBOX_TAG: ${{ needs.build-singbox.outputs.tag }}
+          SINGBOX_COMMIT: ${{ needs.build-singbox.outputs.commit }}
+        run: |
+          {
+            echo "## sing-box (with_quic, with_v2ray_api)"
+            echo ""
+            echo "Built from upstream [SagerNet/sing-box ${SINGBOX_TAG}](https://github.com/SagerNet/sing-box/releases/tag/${SINGBOX_TAG}) (commit \`${SINGBOX_COMMIT}\`)."
+            echo "Upstream source archive (GPL-3.0-or-later): https://github.com/SagerNet/sing-box/archive/refs/tags/${SINGBOX_TAG}.tar.gz"
+            echo ""
+            echo "## SHA256SUMS"
+            echo ""
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } > release-notes.md
+
+          gh release create "$GITHUB_REF_NAME" \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file release-notes.md \
+            dist/*

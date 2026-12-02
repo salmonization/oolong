@@ -6,17 +6,21 @@ Worker dashboard (`dash/`). `CLAUDE.md` is a symlink to this file.
 - `docs/DESIGN.md`: the design. Only the design session edits it.
 - `docs/WORKFLOW.md`: who owns which path and branch, what a task and
   a report hold, how work is reviewed and merged.
-- `PLAN.md`: the tasks (T1 to T6), their order, and what is current.
+- `PLAN.md`: the tasks, their order, and what is current.
+- `docs/ISSUES.md`: open questions about DESIGN.md.
 
 An implementation session works only inside its component's path on
-its own branch (WORKFLOW.md). A gap in DESIGN.md goes into the report,
-or to the design session as a message when it blocks the work.
+its own branch (WORKFLOW.md). A gap in DESIGN.md goes into
+docs/ISSUES.md, or to the design session as a message when it blocks
+the work. Do not guess.
 
 Commits: in oolong, an implementation session commits its own work on
 its own branch. This overrides the global "User commits themselves".
 A local session does not push; a cloud session pushes only its own
-branch. Only the dependencies listed in PLAN.md may be added; ask
-in the report for anything else.
+branch. One commit does one thing: one PLAN.md item or one fix, and
+it builds and passes the tests on its own. Lockfiles and generated
+files get their own `chore:` commit. Only the dependencies listed in
+PLAN.md may be added; ask in docs/ISSUES.md for anything else.
 
 ## Style
 

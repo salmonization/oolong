@@ -1,0 +1,40 @@
+name: CI
+
+# The checks of WORKFLOW.md "审查" steps 2 and 3. Each component gets
+# its job when it is merged; the agent job comes with T1.
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dash:
+    name: dash
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: dash/package-lock.json
+
+      - run: npm ci
+      - run: npx prettier --check .
+      - run: npx tsc --noEmit
+      - run: npx gts lint
+      - run: npx vitest run
+
+  deploy:
+    name: install.sh
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck -s sh deploy/install.sh

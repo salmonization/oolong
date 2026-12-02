@@ -1,0 +1,22 @@
+[Unit]
+Description=oolong proxy node agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=oolong
+ExecStart=/usr/local/bin/oolong -c /etc/oolong/oolong.yaml
+Restart=always
+RestartSec=5
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+StateDirectory=oolong
+StateDirectoryMode=0700
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

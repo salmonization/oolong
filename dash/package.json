@@ -1,0 +1,30 @@
+{
+  "name": "oolong-dash",
+  "version": "0.1.0",
+  "description": "Cloudflare Worker control plane for oolong proxy node manager",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "migrate:local": "wrangler d1 migrations apply oolong --local",
+    "typecheck": "tsc --noEmit",
+    "lint": "gts lint",
+    "fix": "gts fix",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "hono": "^4.13.23",
+    "otplib": "^13.6.0",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.23.0",
+    "@cloudflare/workers-types": "^5.20261201.1",
+    "gts": "^7.0.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.170.0"
+  }
+}

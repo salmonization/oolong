@@ -1,0 +1,36 @@
+# Plan B (DESIGN.md §7.4): Caddy behind xray VLESS+REALITY fallback (steal-self).
+#
+# Dash VLESS node settings:
+#   port = 443
+#   server_names = ["example.com"]
+#   dest = "127.0.0.1:8443"
+#   xver = 1
+#   accept_proxy_protocol = false
+#
+# Notes:
+# - Replace example.com and 127.0.0.1:8787 with your domain and backend.
+# - Caddy listens on :8443 on all interfaces; block tcp/8443 from the public
+#   internet in your firewall or cloud security group.
+# - Every hostname in server_names must be covered by Caddy's TLS certificate
+#   and have DNS pointing directly to this VPS (no orange-cloud CDN proxy).
+
+{
+	servers :8443 {
+		listener_wrappers {
+			proxy_protocol {
+				allow 127.0.0.1/32
+			}
+			tls
+		}
+		# No HTTP/3: it would bind udp/8443 and collide with TUIC.
+		protocols h1 h2
+	}
+}
+
+http://example.com {
+	redir https://example.com{uri} permanent
+}
+
+https://example.com:8443 {
+	reverse_proxy 127.0.0.1:8787
+}
