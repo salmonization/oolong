@@ -24,13 +24,13 @@ flowchart LR
 
 第一个组件合并时，设计会话加入 `.github/workflows/ci.yml`，内容是 WORKFLOW.md "审查"一节中第 2、3 步的检查。
 
-## 开工前需要 maintainer 确认
+## 开工前的决定（2026-12-02 maintainer 确认）
 
-1. **依赖清单**（DESIGN.md §13）：
+1. **依赖清单**（DESIGN.md §13）。清单以外的依赖，仍须先在报告中提出：
    - agent：`gopkg.in/yaml.v3`、`google.golang.org/grpc`。salmonop 已经在用。
    - dash 运行时：`hono`、`bcryptjs`、`otplib`、`qrcode`。chatroom 已经在用。
    - dash 开发：`typescript`、`wrangler`、`@cloudflare/workers-types`（chatroom 已经在用），以及新增的 `gts`、`vitest`、`@cloudflare/vitest-pool-workers`。
-2. **提交方式**：实现会话在自己的分支上提交，设计会话审查后合并到 `main`。这一条只在 oolong 中覆盖全局 CLAUDE.md 的"User commits themselves"。push 和打 tag 仍由 maintainer 做。
+2. **提交方式**：实现会话在自己的分支上提交，设计会话审查后合并到 `main`。这一条只在 oolong 中覆盖全局 CLAUDE.md 的"User commits themselves"（写在 AGENTS.md 中）。push 和打 tag 仍由 maintainer 做。
 
 ## 任务
 
@@ -195,5 +195,5 @@ T2b 的裁判。由设计会话编写，不交给参加比较的会话。只使�
 
 ## 当前
 
-- P0：基线文件已经写好。等待 maintainer 确认"开工前"的两项，然后提交基线并 push。云端会话只能看到已经 push 的提交。
+- P0：完成。基线已提交，两项开工前的决定已记录。
 - 下一步：maintainer 用 WORKFLOW.md 中的提示模板下发 T1、T2a、T3；设计会话同时编写 B。T2a 合并、B 提交后，下发 T2b 的两个会话。

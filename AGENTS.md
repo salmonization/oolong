@@ -12,6 +12,12 @@ An implementation session works only inside its component's path on
 its own branch (WORKFLOW.md). A gap in DESIGN.md goes into the report,
 or to the design session as a message when it blocks the work.
 
+Commits: in oolong, an implementation session commits its own work on
+its own branch. This overrides the global "User commits themselves".
+A local session does not push; a cloud session pushes only its own
+branch. Only the dependencies listed in PLAN.md may be added; ask
+in the report for anything else.
+
 ## Style
 
 - Go: `gofmt`, lines at most 100 columns with a tab counted as 8.

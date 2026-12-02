@@ -995,7 +995,7 @@ oolong/
 - seq 逻辑：重发不会把新增量混进已封好的批次；进程重启后 state 能恢复；409 时能正确重新编号。
 - 本地配额：`remaining` 用完后，该用户从渲染出的配置中消失。
 
-**dash**：建议使用 vitest 和 `@cloudflare/vitest-pool-workers`，配合本地 D1。**这两个是新的开发依赖，需要先确认。**
+**dash**：建议使用 vitest 和 `@cloudflare/vitest-pool-workers`，配合本地 D1。
 
 - 同一个 seq 发送两次，只记账一次；较小的 seq 返回 409。
 - 跨月：12 月的用量不会计入 1 月。
@@ -1019,8 +1019,8 @@ sync 和订阅的行为另由 `bench/` 的一致性测试从外部检验（PLAN.
 | Cloudflare 套餐 | 先用免费版（§6.10） |
 | 同步方式 | 每 300 秒自动同步一次（§4.3） |
 | 每日用量 | 保留，只按用户和日期记录，不区分节点；节点只保留本月总流量 |
+| 依赖清单（2026-12-02） | PLAN.md "开工前的决定"中的清单，包括 dash 新增的 `gts`、`vitest` 和 `@cloudflare/vitest-pool-workers` |
 
 **待决定**
 
 1. 旧的 `room.caffeine.ink/sub/*` 重定向保留多久。
-2. 依赖清单，包括 dash 新增的 `gts`、`vitest` 和 `@cloudflare/vitest-pool-workers`（清单见 PLAN.md 中的"开工前"）。
