@@ -689,4 +689,115 @@ describe('auth flows and chatroom migration compatibility', () => {
       .first<{totp_failures: number; totp_locked_until: number | null}>();
     expect(clearedRow).toEqual({totp_failures: 0, totp_locked_until: null});
   });
+
+  it('rejects requests with an expired session and removes it', async () => {
+    const hash = await bcrypt.hash('password123', 10);
+    await env.DB.prepare(
+      `INSERT INTO users
+         (id, username, email, email_verified, password_hash, role, disabled, created_at)
+       VALUES ('u_exp1', 'expuser', 'exp@example.com', 1, ?, 'user', 0, ?)`,
+    )
+      .bind(hash, Date.now())
+      .run();
+
+    const loginRes = await apiJson('/api/auth/login', 'POST', {
+      identifier: 'expuser',
+      password: 'password123',
+    });
+    expect(loginRes.status).toBe(200);
+    const cookie = extractSessionCookie(loginRes);
+
+    // Expire the session in D1
+    await env.DB.prepare('UPDATE sessions SET expires_at = ? WHERE user_id = ?')
+      .bind(Date.now() - 1000, 'u_exp1')
+      .run();
+
+    const meRes = await SELF.fetch(`${ORIGIN}/api/me`, {
+      headers: {Cookie: cookie},
+    });
+    expect(meRes.status).toBe(401);
+
+    const remaining = await env.DB.prepare(
+      'SELECT COUNT(*) AS c FROM sessions WHERE user_id = ?',
+    )
+      .bind('u_exp1')
+      .first<{c: number}>();
+    expect(remaining?.c).toBe(0);
+  });
+
+  it('rejects an existing valid session after the account is disabled', async () => {
+    const hash = await bcrypt.hash('password123', 10);
+    await env.DB.prepare(
+      `INSERT INTO users
+         (id, username, email, email_verified, password_hash, role, disabled, created_at)
+       VALUES ('u_dis_sess', 'dissessuser', 'dissess@example.com', 1, ?, 'user', 0, ?)`,
+    )
+      .bind(hash, Date.now())
+      .run();
+
+    const loginRes = await apiJson('/api/auth/login', 'POST', {
+      identifier: 'dissessuser',
+      password: 'password123',
+    });
+    expect(loginRes.status).toBe(200);
+    const cookie = extractSessionCookie(loginRes);
+
+    // Disable account directly in DB while its unexpired session row still exists
+    await env.DB.prepare('UPDATE users SET disabled = 1 WHERE id = ?')
+      .bind('u_dis_sess')
+      .run();
+
+    const meRes = await SELF.fetch(`${ORIGIN}/api/me`, {
+      headers: {Cookie: cookie},
+    });
+    expect(meRes.status).toBe(403);
+  });
+
+  it('rejects a disabled user on 2FA login step 2 even with a valid ticket and TOTP code', async () => {
+    const userId = 'u_dis_2fa';
+    const plainSecret = generateSecret();
+    const encSecret = await chatroomEncrypt(plainSecret, env.ENCRYPTION_KEY);
+    const hash = await bcrypt.hash('password123', 10);
+
+    await env.DB.prepare(
+      `INSERT INTO users
+         (id, username, email, email_verified, password_hash, role, totp_secret, totp_enabled, disabled, created_at)
+       VALUES (?, 'dis2fauser', 'dis2fa@example.com', 1, ?, 'user', ?, 1, 0, ?)`,
+    )
+      .bind(userId, hash, encSecret, Date.now())
+      .run();
+
+    // Obtain a valid 2FA ticket while account is active
+    const step1 = await apiJson('/api/auth/login', 'POST', {
+      identifier: 'dis2fauser',
+      password: 'password123',
+    });
+    expect(step1.status).toBe(200);
+    const {ticket} = (await step1.json()) as {ticket: string};
+
+    // Account gets disabled before step 2 completes
+    await env.DB.prepare('UPDATE users SET disabled = 1 WHERE id = ?')
+      .bind(userId)
+      .run();
+
+    const validCode = await generate({
+      secret: plainSecret,
+      algorithm: 'sha1',
+      digits: 6,
+      period: 30,
+    });
+    const step2 = await apiJson('/api/auth/login/2fa', 'POST', {
+      ticket,
+      code: validCode,
+    });
+    expect(step2.status).toBe(401);
+    expect(step2.headers.get('Set-Cookie')).toBeNull();
+
+    const sessCount = await env.DB.prepare(
+      'SELECT COUNT(*) AS c FROM sessions WHERE user_id = ?',
+    )
+      .bind(userId)
+      .first<{c: number}>();
+    expect(sessCount?.c).toBe(0);
+  });
 });
