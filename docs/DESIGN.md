@@ -182,6 +182,7 @@ dash 不可达时，agent 保留在途批次，下一轮重发；同时继续使
 | `< last_seq` | 返回 409 和 `last_seq`。agent 的状态文件丢失或被回滚时会出现这种情况；agent 把计数器设为 `last_seq`，用 `last_seq + 1` 重新封批后再发 |
 
 `agents.last_seq` 上有一个触发器，拒绝任何不增大的更新（§6.2）。D1 的 batch 是一个事务，触发器报错会让整批回滚。所以即使同一个 agent 的两个请求并发到达，也不会重复记账。
+触发器报错，说明另一个请求刚刚记了账：dash 重新读取 `last_seq`，等于 seq 时按重发处理，返回 200。这里不能返回 409，否则 agent 会用新的 seq 重发同一批用量，造成重复记账。
 
 **本地执行配额**
 
@@ -350,14 +351,14 @@ token 放在 `oolong.yaml` 中（0600），或者通过 `EnvironmentFile=` 提�
 **dash 的处理顺序**
 
 1. 用 `sha256(token)` 查找 agent，找不到返回 401。
-2. **认领节点**：请求中的节点 id 不存在时，创建它（`status = 'off'`，归属这个 agent，label 等于 id）。operator 也可以预先在网页上创建同名节点，agent 首次 sync 时会认领。节点已属于另一个 agent 时，不下发这个节点，并在响应中报错，防止被冒领。
+2. **认领节点**：请求中的节点 id 不存在时，创建它（`status = 'off'`，归属这个 agent，label 等于 id）。operator 也可以预先在网页上创建同名节点，agent 首次 sync 时会认领。节点已属于另一个 agent 时，不下发这个节点，也不记录它的状态，并在响应的 `errors`（字符串数组，写明节点 id）中报错，防止被冒领。
 3. **记账**（有 batch 时）：一个 D1 batch，依次执行：更新 `agents.last_seq`；累加 `proxy_users`；按用户和日期 upsert `usage_daily`（同一用户在不同节点上的用量合并为一行）；累加 `nodes` 的本月流量。如果触发器报 `stale_seq`，按 §4.4 的表格处理。
 4. **记录状态**：`last_seen_at`、各组件版本、`last_ip`（取 `CF-Connecting-IP`）；每个节点的 `public_key`、`cert_sha256`、`applied_revision`、`error`。除 `last_seen_at` 外，这些字段只在变化时才写。节点的 `address` 为空时，用 `CF-Connecting-IP` 填充。注意：如果 VPS 优先走 IPv6 出站，这里会填入 IPv6 地址，operator 需要确认一下。
 5. **返回**：这个 agent 名下的所有节点（包括 `off` 的），以及允许使用代理的用户列表。
 
 **允许的用户** = 已激活代理，且账号未禁用，且未被手动封禁，且本期未超额。所有节点共用这一份列表。
 
-**其他状态码**：401 表示 token 无效；409 表示 seq 落后（§4.4）；426 表示 agent 版本低于 `min_agent_version`，此时 agent 记录日志，并继续使用上次的配置运行。
+**其他状态码**：400 表示请求不合法（§6.9）；401 表示 token 无效；409 表示 seq 落后（§4.4），响应体为 `{"last_seq": 1041}`；426 表示 agent 版本低于 `min_agent_version`，此时 agent 记录日志，并继续使用上次的配置运行。
 
 ---
 
@@ -505,6 +506,8 @@ CREATE TABLE audit_log (
 );
 ```
 
+所有时间戳都是毫秒级的 Unix 时间。
+
 与 chatroom 相比：
 
 - `proxy_nodes` 拆成了 `agents` 和 `nodes`。密钥由 agent 生成并上报，D1 里只存公钥。
@@ -588,7 +591,7 @@ SQLite 计算 SET 中的各个表达式时看到的都是旧值，所以 CASE �
 **每个节点的输出**
 
 - vless：与 chatroom 相同，包括 `flow: xtls-rprx-vision`、`reality-opts`（public-key 和 short-id）、`client-fingerprint: chrome`、`packet-encoding: xudp`。
-- tuic：mihomo 格式中用 `fingerprint: <cert_sha256>` 固定证书，取代 chatroom 现在的 `skip-cert-verify: true`（实现时需要确认 mihomo 的 tuic 是否支持该字段）。URI 格式没有固定证书的字段，只能使用 `allow_insecure=1`。
+- tuic：mihomo 格式中用 `fingerprint: <cert_sha256>` 固定证书，取代 chatroom 现在的 `skip-cert-verify: true`（mihomo 1.19.34 支持，格式与 agent 上报的 `cert_sha256` 相同，2026-12-02 确认）。URI 格式没有固定证书的字段，只能使用 `allow_insecure=1`。
 
 ### 6.6 用户页面 `/proxy`
 
@@ -640,7 +643,7 @@ operator 的每一次写操作，都在同一个 D1 batch 里写入 `audit_log`�
 - **XSS**：chatroom 的 `admin/proxy.html` 和 `user/proxy.html` 都把用户名直接拼进 `innerHTML`，存在 XSS。新页面只用 `textContent` 或经过转义的 helper 构建 DOM。设置 CSP `default-src 'self'`，所有脚本都放在独立文件里；chatroom 中的内联主题脚本也要移到文件中。
 - **CSRF**：cookie 使用 SameSite=Lax；所有修改状态的 API 都要求 `Content-Type: application/json`，并且 `Origin` 必须与本站一致。
 - **token 存储**：sub token 是 192 位随机数，明文存储，因为用户需要反复查看它（与 chatroom 相同，迁移也需要）。agent token、session id 和邮件链接 token 都只存 sha256。
-- **agent 端点**：只接受 token 认证，不读取 cookie。所有字段都要校验：用量必须是非负整数；单条记录不超过 10 TB；数组长度有上限；未知的 uid 直接忽略。
+- **agent 端点**：只接受 token 认证，不读取 cookie。所有字段都要校验：用量必须是非负整数；单条记录不超过 10 TB；数组长度有上限；未知的 uid 直接忽略。校验不通过时返回 400，不记账，也不记录任何状态。
 - **日志**：任何时候都不在日志中输出 sub token、agent token 或 UUID。
 - **限速**：主要依靠 Turnstile；需要时可以加 Workers Rate Limiting binding（P5）。
 

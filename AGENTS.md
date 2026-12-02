@@ -51,4 +51,6 @@ Dash (planned):
 
 - Dev: `cd dash && npx wrangler dev`
 - Migrate: `cd dash && npx wrangler d1 migrations apply oolong --local`
+- Bench (T2b conformance): start the Worker as in `bench/README.md`,
+  then `node --test --test-concurrency=1 bench/`
 - Deploy: `cd dash && npx wrangler deploy`
