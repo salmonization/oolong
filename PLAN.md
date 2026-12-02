@@ -22,7 +22,7 @@ flowchart LR
 - **P4**：按 DESIGN.md §8.2 切换 oregon。由 maintainer 操作，设计会话指导。
 - **P5**：打磨。
 
-第一个组件合并时，设计会话加入 `.github/workflows/ci.yml`，内容是 WORKFLOW.md "审查"一节中第 2、3 步的检查。
+`.github/workflows/ci.yml` 由设计会话维护，内容是 WORKFLOW.md "审查"一节中第 2、3 步的检查。T2a 合并时加入了 dash 和 install.sh 的检查；T1 合并时加入 agent 的检查。
 
 ## 开工前的决定（2026-12-02 maintainer 确认）
 
@@ -55,6 +55,23 @@ flowchart LR
 - 用 `httptest` 写一个假 dash，跑通完整的一轮：认领节点 → 渲染配置 → 上报用量 → 用同一个 seq 重发 → 收到 409 后重新编号。
 - 在 Linux 环境里（本机用容器，云端直接在沙箱中），用真实的 xray 和 sing-box 对着假 dash 运行：VLESS 和 TUIC 都能连上；能读到用量；错误的配置会被回滚。oolong 自己管理子进程，所以不需要 systemd。测试使用高位端口。sing-box 需要自己用 `with_quic with_v2ray_api` 编译（§9.2）。
 
+### T1.1 agent 修复（分支 `agent`，接着 T1 的提交）
+
+T1 的审查（2026-12-02）发现的问题。T1.1 通过审查后，T1 和 T1.1 一起合并。
+
+1. 启动时先用 `last-sync.json` 运行，再做第一次 sync（§4.3、§4.8）。
+2. sing-box 的 route 在 `ip_is_private` 之前加 `{action: resolve}`（§4.6），更新 golden。
+3. 补测试：
+   - `ack_seq` 小于在途批次的 seq 时，在途批次不被清空。
+   - dash 不可达时启动：子进程用 `last-sync.json` 启动。
+   - 有真实二进制时：经 VLESS 和 TUIC 访问 `127.0.0.1` 和 `localhost` 上的服务都被拦截。
+4. 需要真实二进制或公网的测试，只在设置了 `OOLONG_XRAY_BIN`、`OOLONG_SINGBOX_BIN` 时运行，不从 PATH 中查找二进制（§12）。
+
+完成标准：
+
+- 上面的测试通过。去掉对应的检查后，至少一个测试失败。
+- 不设置环境变量时，即使 PATH 中有不带 `with_v2ray_api` 的 sing-box，`go test -race ./...` 也通过。
+
 ### T2a dash-core（分支 `dash-core`，路径 `dash/`，不含 `public/`、`scripts/` 和 T2b 的路径）
 
 **运行位置**：本机或云端都可以。
@@ -73,6 +90,19 @@ flowchart LR
 - 账号部分有测试，其中包括：按 §6.4 的格式构造 chatroom 风格的 TOTP 密文和恢复码，能正确解开和校验。
 - `tsc --noEmit`、`gts lint` 都没有报错。
 - 在 `wrangler dev` 下手工走通以下流程：注册 → 验证邮箱 → 登录 → 开启 2FA → 激活代理。
+
+### T2a.1 dash-core 修复（分支 `dash-core`，T2a 合并后开始）
+
+T2a 的审查（2026-12-02）发现的问题。不阻塞 T2b、T4、T6。
+
+1. 2FA 尝试次数（§6.2、§6.4）。schema 的改动写在新的 `migrations/0002_totp_lockout.sql` 中，不修改 `0001_init.sql`。
+2. 补测试：会话过期后被拒绝；已禁用账号的旧会话被拒绝；2FA 第二步拒绝已禁用的用户。
+3. ISSUES.md 中已经解决、并且涉及 dash-core 的条目。
+
+完成标准：
+
+- 去掉上面每一项检查后，至少一个测试失败。
+- `tsc --noEmit`、`gts lint`、`prettier --check`、测试都通过。
 
 ### B bench（设计会话，路径 `bench/`，T2b 下发前完成）
 
@@ -178,12 +208,14 @@ T2b 的裁判。由设计会话编写，不交给参加比较的会话。只使�
 
 1. 准备一个 staging 环境：Worker `oolong-staging`（使用 workers.dev 子域名）和一个独立的 D1，再用 `install.sh` 在一台测试 VPS 上安装 agent。
 2. 走一遍 §8.2 第 5 步的验证项。
-3. 故障演练：
+3. 经 VLESS 和 TUIC 访问 VPS 内网和 169.254.169.254，用 IP 和域名各试一次，都应被拦截（§4.6）。
+4. 故障演练：
    - 在网页上填一个错误的 SNI 或端口：agent 应当回滚，网页上应显示错误。
    - 停掉 dash：代理继续工作，本地配额生效；dash 恢复后用量补报上来，并且没有重复计算。
    - 用户用完配额：该用户被移除。
    - 跨月：改写 `period` 模拟进入下一个月。
    - 轮换 agent token：旧 token 返回 401。
+   - 停掉 dash 后重启 VPS：代理用 `last-sync.json` 照常启动（§4.3）。
 
 发现的问题变成对应分支的修复任务。
 
@@ -195,5 +227,11 @@ T2b 的裁判。由设计会话编写，不交给参加比较的会话。只使�
 
 ## 当前
 
-- P0：完成。基线已提交，两项开工前的决定已记录。
-- 下一步：maintainer 用 WORKFLOW.md 中的提示模板下发 T1、T2a、T3；设计会话同时编写 B。T2a 合并、B 提交后，下发 T2b 的两个会话。
+- P0：完成。
+- T2a、T3：审查通过，已合并（2026-12-02）。合并时设计会话修了 release.yml 的两处（WORKFLOW.md "审查"）。
+- T1：审查发现两处必须修的问题，退回做 T1.1。
+- 下一步：
+  - maintainer 下发 T1.1 和 T2a.1。
+  - 设计会话编写 B。B 提交后，下发 T2b 的两个会话。
+  - T4、T6 现在可以开始。
+  - maintainer 决定 ISSUES.md 中待处理的条目。
