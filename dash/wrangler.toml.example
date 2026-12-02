@@ -1,0 +1,32 @@
+name = "oolong-dash"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+# Uncomment once dash/public/ is populated (T4):
+# [assets]
+# directory = "./public"
+# binding = "ASSETS"
+
+# routes = [{ pattern = "dash.example.com", custom_domain = true }]
+
+[vars]
+SITE_NAME = "oolong"
+MAIL_FROM = "oolong <noreply@example.com>"
+SOURCE_URL = "https://github.com/salmonization/oolong"
+# Optional: Cloudflare Turnstile site key (leave unset to disable Turnstile)
+# TURNSTILE_SITE_KEY = ""
+
+# Secrets (set via `npx wrangler secret put <NAME>` or `.dev.vars` locally):
+#   ENCRYPTION_KEY        - required; encrypts TOTP secrets (must match chatroom when migrating)
+#   RESEND_API_KEY        - required in production; omitted in dev to log emails to console
+#   TURNSTILE_SECRET_KEY  - optional; enables Turnstile verification on signup/login/forgot
+
+[[d1_databases]]
+binding = "DB"
+database_name = "oolong"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[observability.logs]
+enabled = true
+invocation_logs = true
