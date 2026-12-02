@@ -892,4 +892,75 @@ describe('auth flows and chatroom migration compatibility', () => {
     expect(validRes.status).toBe(429);
     expect(validRes.headers.get('Set-Cookie')).toBeNull();
   });
+
+  it('resets 2FA failure counter and lock after a valid recovery code', async () => {
+    const userId = 'u_rec_reset';
+    const plainSecret = generateSecret();
+    const encSecret = await chatroomEncrypt(plainSecret, env.ENCRYPTION_KEY);
+    const recoveryCode = '11223-aabb4';
+    const recoveryHashes = [await sha256(recoveryCode + userId + plainSecret)];
+    const hash = await bcrypt.hash('password123', 10);
+
+    await env.DB.prepare(
+      `INSERT INTO users
+         (id, username, email, email_verified, password_hash, role, totp_secret, totp_enabled, recovery_codes, disabled, created_at)
+       VALUES (?, 'recresetuser', 'recreset@example.com', 1, ?, 'user', ?, 1, ?, 0, ?)`,
+    )
+      .bind(userId, hash, encSecret, JSON.stringify(recoveryHashes), Date.now())
+      .run();
+
+    const step1 = await apiJson('/api/auth/login', 'POST', {
+      identifier: 'recresetuser',
+      password: 'password123',
+    });
+    expect(step1.status).toBe(200);
+    const {ticket} = (await step1.json()) as {ticket: string};
+
+    // 4 wrong codes accumulate totp_failures = 4
+    for (let i = 0; i < 4; i++) {
+      const fail = await apiJson('/api/auth/login/2fa', 'POST', {
+        ticket,
+        code: '000000',
+      });
+      expect(fail.status).toBe(401);
+    }
+
+    // 5th attempt uses a valid recovery code -> succeeds, consumes code, and resets counter + lock
+    const recRes = await apiJson('/api/auth/login/2fa', 'POST', {
+      ticket,
+      code: recoveryCode,
+    });
+    expect(recRes.status).toBe(200);
+    const recBody = (await recRes.json()) as {
+      ok: boolean;
+      used_recovery_code: boolean;
+    };
+    expect(recBody.used_recovery_code).toBe(true);
+
+    const afterRec = await env.DB.prepare(
+      'SELECT totp_failures, totp_locked_until, recovery_codes FROM users WHERE id = ?',
+    )
+      .bind(userId)
+      .first<{
+        totp_failures: number;
+        totp_locked_until: number | null;
+        recovery_codes: string;
+      }>();
+    expect(afterRec?.totp_failures).toBe(0);
+    expect(afterRec?.totp_locked_until).toBeNull();
+    expect(JSON.parse(afterRec!.recovery_codes)).toHaveLength(0);
+
+    // Next wrong code starts from 1 (not locked)
+    const nextFail = await apiJson('/api/auth/login/2fa', 'POST', {
+      ticket,
+      code: '000000',
+    });
+    expect(nextFail.status).toBe(401);
+    const afterNextFail = await env.DB.prepare(
+      'SELECT totp_failures, totp_locked_until FROM users WHERE id = ?',
+    )
+      .bind(userId)
+      .first<{totp_failures: number; totp_locked_until: number | null}>();
+    expect(afterNextFail).toEqual({totp_failures: 1, totp_locked_until: null});
+  });
 });
