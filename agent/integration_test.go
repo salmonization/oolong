@@ -165,10 +165,10 @@ func waitTCPReady(t *testing.T, addr string, timeout time.Duration) {
 // 3. Real per-user stats are read via QueryStats and reported to dash.
 // 4. Pushing a conflicting port triggers rollback to .last-good on both binaries.
 func TestRealXrayAndSingboxIntegration(t *testing.T) {
-	xrayBin := findTestBinary("OOLONG_XRAY_BIN", "xray")
-	sbBin := findTestBinary("OOLONG_SINGBOX_BIN", "sing-box")
+	xrayBin := testBinaryFromEnv(t, "OOLONG_XRAY_BIN")
+	sbBin := testBinaryFromEnv(t, "OOLONG_SINGBOX_BIN")
 	if xrayBin == "" || sbBin == "" {
-		t.Skip("skipping real binary integration test: xray or sing-box binary not found")
+		t.Skip("skipping real binary test: set OOLONG_XRAY_BIN and OOLONG_SINGBOX_BIN")
 	}
 
 	destAddr, stopDest := startRealityDest(t, "example.com")

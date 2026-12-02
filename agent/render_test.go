@@ -9,23 +9,35 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-func findTestBinary(envVar, name string) string {
-	if p := os.Getenv(envVar); p != "" {
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
+func testBinaryFromEnv(t *testing.T, envVar string) string {
+	t.Helper()
+	p := os.Getenv(envVar)
+	if p == "" {
+		return ""
 	}
-	if p, err := exec.LookPath(name); err == nil {
-		return p
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("%s=%q not usable: %v", envVar, p, err)
 	}
-	return ""
+	return p
+}
+
+func TestBinaryFromEnvIgnoresPATH(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "sing-box")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("OOLONG_SINGBOX_BIN", "")
+	if got := testBinaryFromEnv(t, "OOLONG_SINGBOX_BIN"); got != "" {
+		t.Fatalf("expected empty binary when env unset, got %q", got)
+	}
 }
 
 func TestEnsureRealityKey(t *testing.T) {
@@ -183,7 +195,7 @@ func TestRenderXrayConfigGolden(t *testing.T) {
 		t.Fatalf("xray proxy-protocol golden mismatch:\ngot:\n%s\nwant:\n%s", gotPP, wantPP)
 	}
 
-	if xrayBin := findTestBinary("OOLONG_XRAY_BIN", "xray"); xrayBin != "" {
+	if xrayBin := testBinaryFromEnv(t, "OOLONG_XRAY_BIN"); xrayBin != "" {
 		dir := t.TempDir()
 		p := NewSubprocess("xray", xrayBin, filepath.Join(dir, "xray.json"), nil, nil)
 		cfgs := map[string][]byte{"default": got, "proxy_proto": gotPP}
@@ -233,7 +245,7 @@ func TestRenderSingboxConfigGolden(t *testing.T) {
 		t.Fatalf("sing-box golden mismatch:\ngot:\n%s\nwant:\n%s", got, want)
 	}
 
-	if sbBin := findTestBinary("OOLONG_SINGBOX_BIN", "sing-box"); sbBin != "" {
+	if sbBin := testBinaryFromEnv(t, "OOLONG_SINGBOX_BIN"); sbBin != "" {
 		dir := t.TempDir()
 		certPath := filepath.Join(dir, "tuic.crt")
 		keyPath := filepath.Join(dir, "tuic.key")
