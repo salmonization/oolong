@@ -1,7 +1,8 @@
 name: CI
 
 # The checks of WORKFLOW.md "审查" steps 2 and 3. Each component gets
-# its job when it is merged; the agent job comes with T1.
+# its job when it is merged. The agent tests that need real xray and
+# sing-box binaries skip here; the review runs them (step 5).
 
 on:
   push:
@@ -11,6 +12,31 @@ permissions:
   contents: read
 
 jobs:
+  agent:
+    name: agent
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: agent/go.mod
+          cache-dependency-path: agent/go.sum
+
+      - name: gofmt
+        run: |
+          out=$(gofmt -l .)
+          [ -z "$out" ] || { echo "$out"; exit 1; }
+      - run: go vet ./...
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+          working-directory: agent
+      - run: go test -race ./...
+
   dash:
     name: dash
     runs-on: ubuntu-latest
