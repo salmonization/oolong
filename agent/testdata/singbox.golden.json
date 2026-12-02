@@ -1,0 +1,65 @@
+{
+  "log": {
+    "level": "warn"
+  },
+  "inbounds": [
+    {
+      "type": "tuic",
+      "tag": "tuic-in",
+      "listen": "::",
+      "listen_port": 8443,
+      "users": [
+        {
+          "name": "02001",
+          "uuid": "8f1c9a2e-3b4d-4e5f-8a6b-7c8d9e0f1a2b",
+          "password": "8f1c9a2e-3b4d-4e5f-8a6b-7c8d9e0f1a2b"
+        },
+        {
+          "name": "legacy-1",
+          "uuid": "fc4c1111-2222-4333-8444-555566667777",
+          "password": "fc4c1111-2222-4333-8444-555566667777"
+        }
+      ],
+      "congestion_control": "bbr",
+      "tls": {
+        "enabled": true,
+        "server_name": "example.com",
+        "alpn": [
+          "h3"
+        ],
+        "certificate_path": "/var/lib/oolong/tuic.crt",
+        "key_path": "/var/lib/oolong/tuic.key"
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "resolve"
+      },
+      {
+        "ip_is_private": true,
+        "action": "reject"
+      }
+    ],
+    "final": "direct"
+  },
+  "experimental": {
+    "v2ray_api": {
+      "listen": "127.0.0.1:10086",
+      "stats": {
+        "enabled": true,
+        "users": [
+          "02001",
+          "legacy-1"
+        ]
+      }
+    }
+  }
+}
