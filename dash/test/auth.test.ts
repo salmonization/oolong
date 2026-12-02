@@ -827,4 +827,69 @@ describe('auth flows and chatroom migration compatibility', () => {
       .first<{c: number}>();
     expect(sessCount?.c).toBe(0);
   });
+
+  it('keeps 2FA locked after concurrent wrong codes and rejects a valid code with 429', async () => {
+    const userId = 'u_conc_2fa';
+    const plainSecret = generateSecret();
+    const encSecret = await chatroomEncrypt(plainSecret, env.ENCRYPTION_KEY);
+    const hash = await bcrypt.hash('password123', 10);
+
+    await env.DB.prepare(
+      `INSERT INTO users
+         (id, username, email, email_verified, password_hash, role, totp_secret, totp_enabled, disabled, created_at)
+       VALUES (?, 'concuser', 'conc@example.com', 1, ?, 'user', ?, 1, 0, ?)`,
+    )
+      .bind(userId, hash, encSecret, Date.now())
+      .run();
+
+    const step1 = await apiJson('/api/auth/login', 'POST', {
+      identifier: 'concuser',
+      password: 'password123',
+    });
+    expect(step1.status).toBe(200);
+    const {ticket} = (await step1.json()) as {ticket: string};
+
+    const validCode = await generate({
+      secret: plainSecret,
+      algorithm: 'sha1',
+      digits: 6,
+      period: 30,
+    });
+
+    // Submit 30 concurrent wrong 2FA codes with the same ticket
+    const totalAttempts = 30;
+    const responses = await Promise.all(
+      Array.from({length: totalAttempts}, (_, i) => {
+        const wrong = String((Number(validCode) + i + 1) % 1_000_000).padStart(
+          6,
+          '0',
+        );
+        return apiJson('/api/auth/login/2fa', 'POST', {ticket, code: wrong});
+      }),
+    );
+
+    const statusCounts = responses.reduce<Record<number, number>>((acc, r) => {
+      acc[r.status] = (acc[r.status] ?? 0) + 1;
+      return acc;
+    }, {});
+    expect(statusCounts[401]).toBe(5);
+    expect(statusCounts[429]).toBe(totalAttempts - 5);
+
+    const row = await env.DB.prepare(
+      'SELECT totp_failures, totp_locked_until FROM users WHERE id = ?',
+    )
+      .bind(userId)
+      .first<{totp_failures: number; totp_locked_until: number | null}>();
+    expect(row?.totp_failures).toBe(5);
+    expect(row?.totp_locked_until).not.toBeNull();
+    expect(row!.totp_locked_until!).toBeGreaterThan(Date.now());
+
+    // A subsequent valid code is still rejected with 429
+    const validRes = await apiJson('/api/auth/login/2fa', 'POST', {
+      ticket,
+      code: validCode,
+    });
+    expect(validRes.status).toBe(429);
+    expect(validRes.headers.get('Set-Cookie')).toBeNull();
+  });
 });
