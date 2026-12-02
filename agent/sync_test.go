@@ -100,6 +100,63 @@ func TestStateStoreSeqInflightPendingAndReload(t *testing.T) {
 	}
 }
 
+func TestStateStoreAckIgnoresSmallerAckSeq(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	store, err := LoadStateStore(path)
+	if err != nil {
+		t.Fatalf("LoadStateStore: %v", err)
+	}
+	if err := store.AddPending("node-vless", map[string]TrafficDelta{
+		"02001": {Up: 120, Down: 240},
+	}); err != nil {
+		t.Fatalf("AddPending: %v", err)
+	}
+	b, err := store.PrepareBatch()
+	if err != nil || b == nil {
+		t.Fatalf("PrepareBatch: %v, %v", b, err)
+	}
+	// Advance inflight seq to 5 via RebaseSeq(4) so we can test smaller ack_seq values.
+	b, err = store.RebaseSeq(4)
+	if err != nil || b.Seq != 5 {
+		t.Fatalf("RebaseSeq(4): %+v, %v", b, err)
+	}
+
+	// ack_seq < inflight.Seq must NOT clear inflight.
+	for _, smaller := range []int64{0, 1, 4} {
+		if err := store.Ack(smaller); err != nil {
+			t.Fatalf("Ack(%d): %v", smaller, err)
+		}
+		stillInflight, err := store.PrepareBatch()
+		if err != nil || stillInflight == nil || stillInflight.Seq != 5 {
+			t.Fatalf(
+				"Ack(%d) cleared inflight unexpectedly: %+v, err=%v",
+				smaller,
+				stillInflight,
+				err,
+			)
+		}
+	}
+
+	// Verify state.json on disk still preserves inflight seq 5.
+	reloaded, err := LoadStateStore(path)
+	if err != nil {
+		t.Fatalf("LoadStateStore reload: %v", err)
+	}
+	persisted, err := reloaded.PrepareBatch()
+	if err != nil || persisted == nil || persisted.Seq != 5 {
+		t.Fatalf("persisted inflight lost after smaller ack: %+v, err=%v", persisted, err)
+	}
+
+	// ack_seq == inflight.Seq clears inflight.
+	if err := reloaded.Ack(5); err != nil {
+		t.Fatalf("Ack(5): %v", err)
+	}
+	cleared, err := reloaded.PrepareBatch()
+	if err != nil || cleared != nil {
+		t.Fatalf("expected nil batch after Ack(5), got %+v, err=%v", cleared, err)
+	}
+}
+
 func TestFilterActiveUsersLocalQuota(t *testing.T) {
 	users := []SyncUser{
 		{
