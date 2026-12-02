@@ -276,6 +276,7 @@ func RenderSingboxConfig(
 		},
 		Route: singboxRoute{
 			Rules: []singboxRouteRule{
+				{Action: "resolve"},
 				{IPIsPrivate: true, Action: "reject"},
 			},
 			Final: "direct",
