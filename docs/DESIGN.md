@@ -149,6 +149,9 @@ agent 按两种节奏工作：
 
 dash 不可达时，agent 保留在途批次，下一轮重发；同时继续使用上次的配置运行，并在本地执行配额。
 
+**启动**：每次 sync 成功后，agent 把响应中的节点和用户列表原子写入 `last-sync.json`。启动时如果这个文件存在，先用它渲染配置、启动子进程、执行本地配额，然后再做第一次 sync。
+否则 VPS 重启或 oolong 重启时，只要 dash 不可达（包括 D1 当天的额度用完），代理就一直起不来。这个文件中有用户的 UUID，权限与渲染出的配置相同（0600）。
+
 ### 4.4 用量统计与幂等上报
 
 **读取**
@@ -195,8 +198,8 @@ agent 计算 `remaining - (inflight + pending 中该用户的用量)`，结果 `
 
 operator 可以远程修改配置，所以一份错误的配置不能让节点挂掉：
 
-1. 渲染到 `xray.json.new`，与当前文件逐字节比较，相同就什么都不做。
-2. 运行 `xray run -test -c xray.json.new` 或 `sing-box check -c ...`。失败就丢弃新文件，上报错误，继续使用旧配置。
+1. 渲染到 `xray.new.json`，与当前文件逐字节比较，相同就什么都不做。xray 按扩展名判断配置格式，不接受 `xray.json.new` 这样的文件名。
+2. 运行 `xray run -test -c xray.new.json` 或 `sing-box check -c ...`。失败就丢弃新文件，上报错误，继续使用旧配置。
 3. 读一次 stats → 停止旧的子进程 → 用 rename 替换配置文件 → 启动子进程。
 4. 如果 5 秒内子进程退出，或者 stats API 连不上：恢复 `*.last-good` 并重启，把子进程最后几行输出作为错误上报。端口被占用这类问题只有在启动时才会暴露，所以需要这一步。
 5. 成功后把当前文件复制为 `*.last-good`，并上报 `applied_revision`。
@@ -204,7 +207,7 @@ operator 可以远程修改配置，所以一份错误的配置不能让节点�
 dash 据此在节点旁显示三种状态：已应用、等待 agent、失败（附错误原文）。
 
 目前用户的增加和删除也走这套流程，会让该协议上的所有连接断开一次，和 salmonop 的现状相同。
-M5 计划改进：xray 新增用户时改用 HandlerService 在线添加，不重启。删除用户、修改 SNI 等仍然需要重启，因为在线移除用户不会切断该用户已经建立的连接。
+P5 计划改进：xray 新增用户时改用 HandlerService 在线添加，不重启。删除用户、修改 SNI 等仍然需要重启，因为在线移除用户不会切断该用户已经建立的连接。
 
 ### 4.6 渲染出的配置
 
@@ -213,13 +216,16 @@ M5 计划改进：xray 新增用户时改用 HandlerService 在线添加，不�
 - inbound `vless-in`：监听 `listen`（默认 `0.0.0.0:<port>`）；clients 为 `{id: uuid, email: uid, flow: xtls-rprx-vision}`；`decryption: none`；`realitySettings` 包含 `dest`、`xver`、`serverNames`、`privateKey`、`shortIds`。当 `accept_proxy_protocol` 为 true 时设置 `sockopt.acceptProxyProtocol`（§7 方案 C）。
 - inbound `api`：监听 `127.0.0.1:10085`（dokodemo-door），`api.services = [StatsService]`，policy 中开启 statsUserUplink/Downlink。
 - outbounds：`direct` 和 `blocked`（blackhole）。routing 有两条规则：`api → api`；`geoip:private → blocked`，用来防止有人借代理访问 VPS 内网或云厂商的元数据地址 169.254.169.254。
+  这条规则只匹配 IP 形式的目标。域名目标由 freedom 出站在解析之后拦截，这是 xray 26.11.9 的默认行为（2026-12-02 实测），P3 在测试 VPS 上复验。
 - log：`loglevel: warning`，access log 关闭。
 - 被阻断的用户直接不出现在 clients 列表里，不再需要 salmonop 那条按用户路由到 blackhole 的规则。
 
 **sing-box（TUIC）**
 
 - inbound `tuic-in`：监听 `listen`（默认 `[::]:<port>`）；users 为 `{name: uid, uuid, password: uuid}`；`congestion_control`；tls 包含 `server_name`、`alpn: [h3]` 以及证书路径。
-- route：`{ip_is_private: true, action: reject}`。sing-box 1.11 引入了 rule action，旧的 block outbound 在 1.13 中已被移除。oregonop 生成的配置里没有这条规则，需要补上。
+- route 依次有两条规则：`{action: resolve}`、`{ip_is_private: true, action: reject}`。
+  ip 规则只匹配 IP 形式的目标，所以先把域名解析成 IP。少了第一条，客户端用 `localhost` 这样的域名就能访问 VPS 内网（2026-12-02 实测）。
+  sing-box 1.11 引入了 rule action，旧的 block outbound 在 1.13 中已被移除。oregonop 生成的配置里没有这些规则，需要补上。
 - `experimental.v2ray_api`：监听 `127.0.0.1:10086`，`stats.users` 列出所有用户的 uid。
 
 两个 stats API 端口默认不同（10085 和 10086）。salmonop 和 oregonop 的默认值都是 10085，同机部署时需要手工错开；oolong 不再有这个问题。
@@ -229,7 +235,7 @@ M5 计划改进：xray 新增用户时改用 HandlerService 在线添加，不�
 | 文件 | 生成方式 | 上报给 dash |
 |---|---|---|
 | `reality.key` | 首次启动时用 Go 标准库 `crypto/ecdh` 生成 X25519 密钥，base64url 编码 | `public_key` |
-| `tuic.crt`、`tuic.key` | 首次启动时用 `crypto/x509` 自签 ECDSA P-256 证书，CN 为 SNI，有效期 10 年 | `cert_sha256` |
+| `tuic.crt`、`tuic.key` | SNI 由 dash 下发，所以在第一次收到 `server_name` 时用 `crypto/x509` 自签 ECDSA P-256 证书，CN 和 SAN 为该 SNI，有效期 10 年。之后 SNI 改变也不重新生成：客户端用指纹固定证书或者跳过验证，不校验证书中的名字 | `cert_sha256` |
 
 - 迁移时可以在首次启动前放入旧的私钥和证书，这样连手工配置的 legacy 客户端也不用改。
 - 轮换：删除文件后重启 oolong。dash 收到新公钥后订阅内容自动更新，客户端刷新订阅即可。
@@ -243,7 +249,7 @@ M5 计划改进：xray 新增用户时改用 HandlerService 在线添加，不�
 /usr/local/bin/sing-box        需要 with_v2ray_api，见 §9.2
 /etc/oolong/oolong.yaml        0600 oolong:oolong
 /var/lib/oolong/               0700 oolong:oolong（systemd StateDirectory）
-  state.json
+  state.json     last-sync.json
   reality.key  tuic.crt  tuic.key
   xray.json      xray.json.last-good
   sing-box.json  sing-box.json.last-good
@@ -336,7 +342,7 @@ token 放在 `oolong.yaml` 中（0600），或者通过 `EnvironmentFile=` 提�
 }
 ```
 
-- `port` 是客户端连接的端口，会写进订阅。`listen` 是 agent 实际绑定的地址，为 `null` 时取 `0.0.0.0:<port>`。只有方案 C（§7）中两者才不同。
+- `port` 是客户端连接的端口，会写进订阅。`listen` 是 agent 实际绑定的地址，为 `null` 时 xray 取 `0.0.0.0:<port>`，sing-box 取 `[::]:<port>`（§4.6）。只有方案 C（§7）中两者才不同。
 - 节点 `status` 为 `off` 时 agent 停掉对应的 inbound；为 `test` 时 agent 正常运行它，但只有 operator 的订阅里会出现这个节点，方便上线前自测。
 - 节点缺少必填字段时（vless 缺 `server_names`/`dest`，tuic 缺 `server_name`），dash 不允许把它设为 `test` 或 `on`。
 
@@ -385,6 +391,8 @@ CREATE TABLE users (
   totp_secret    TEXT,               -- AES-GCM(ENCRYPTION_KEY), chatroom format
   totp_enabled   INTEGER NOT NULL DEFAULT 0,
   recovery_codes TEXT,               -- JSON array of sha256(code + id + secret)
+  totp_failures  INTEGER NOT NULL DEFAULT 0,  -- consecutive failed codes (§6.4)
+  totp_locked_until INTEGER,         -- ms epoch; no code is checked before it
   disabled       INTEGER NOT NULL DEFAULT 0,
   created_at     INTEGER NOT NULL
 );
@@ -536,6 +544,11 @@ SQLite 计算 SET 中的各个表达式时看到的都是旧值，所以 CASE �
 - **登录**：用户名或邮箱加密码。如果开启了 2FA，就签发一个 5 分钟有效的 HMAC 票据，用户在第二步输入 TOTP 码或恢复码。
 - **会话**：cookie 名为 `__Host-session`（Secure、HttpOnly、SameSite=Lax），值为 32 字节随机数；D1 中只存它的 sha256；有效期 7 天。提供会话列表和撤销功能（移植 chatroom 的 sessions 页面）。
 - **2FA**：TOTP 加 10 个恢复码，算法与 chatroom 相同，迁移过来的数据可以直接使用。
+- **2FA 尝试次数**：所有校验 TOTP 码或恢复码的地方（登录第二步、重置密码、关闭 2FA）共用 `users.totp_failures`。
+  - 校验失败时加 1。连续失败满 5 次，把 `totp_locked_until` 设为 15 分钟之后，并把计数清零。
+  - 锁定期间直接拒绝，不做校验。校验成功时清零。
+  - 只在失败时，以及失败之后的第一次成功时写 D1。
+  - 否则一张 5 分钟有效的票据可以无限次尝试，拿到密码的人能在几分钟内暴力猜出 6 位码。
 - **operator 必须开启 2FA** 才能访问 `/api/op/*`，否则返回 403 并提示开启。operator 可以修改所有节点的配置，所以这一条不能省。
 - **其他**：修改密码、修改邮箱、忘记密码都移植自 chatroom。配置了 `TURNSTILE_SECRET_KEY` 时，注册、登录、找回密码都要过 Turnstile。
 - **密码哈希**：bcrypt，cost 10，与迁移过来的哈希兼容。bcrypt 是整个 dash 中唯一耗 CPU 的操作，所以必须先通过 Turnstile 校验，再计算 bcrypt（chatroom 已经是这个顺序）。见 §6.10。
@@ -626,7 +639,7 @@ operator 的每一次写操作，都在同一个 D1 batch 里写入 `audit_log`�
 - **token 存储**：sub token 是 192 位随机数，明文存储，因为用户需要反复查看它（与 chatroom 相同，迁移也需要）。agent token、session id 和邮件链接 token 都只存 sha256。
 - **agent 端点**：只接受 token 认证，不读取 cookie。所有字段都要校验：用量必须是非负整数；单条记录不超过 10 TB；数组长度有上限；未知的 uid 直接忽略。
 - **日志**：任何时候都不在日志中输出 sub token、agent token 或 UUID。
-- **限速**：主要依靠 Turnstile；需要时可以加 Workers Rate Limiting binding（M5）。
+- **限速**：主要依靠 Turnstile；需要时可以加 Workers Rate Limiting binding（P5）。
 
 ### 6.10 在 Cloudflare 免费版上运行
 
@@ -779,7 +792,7 @@ server {
 
 **注意事项**
 
-- xray 是 443 的唯一入口，所以 xray 重启时网站会中断 1–2 秒。目前用户增删也会触发重启（§4.5）；M5 之后只有修改配置和封禁用户时才需要重启。如果不能接受，请使用方案 C。
+- xray 是 443 的唯一入口，所以 xray 重启时网站会中断 1–2 秒。目前用户增删也会触发重启（§4.5）；P5 之后只有修改配置和封禁用户时才需要重启。如果不能接受，请使用方案 C。
 - 反过来，网站挂掉时 REALITY 握手也会失败，因为 dest 必须可达。
 - dest 端必须支持 TLS 1.3 和 X25519。Caddy 和 nginx（OpenSSL ≥ 1.1.1）默认都满足。
 - `server_names` 中的每个域名都必须被本机站点的证书覆盖，并且 DNS 直接解析到这台 VPS，不能开启 Cloudflare 的橙色云代理。
@@ -936,6 +949,8 @@ sudo sh install.sh --dash https://dash.example.com --token <token> \
 4. 检查已有的 `xray.service`、`sing-box.service`，以及 443 端口的占用情况（`ss -ltnup`），发现冲突时打印警告并给出 §7 的链接。
 5. 执行 `systemctl enable --now oolong`。
 
+release CI 构建 oolong 时用 `-ldflags "-X main.version=<tag>"` 写入版本号，agent 在 sync 中上报它。
+
 **sing-box 的构建**：官方 release 不包含 `with_v2ray_api`。oolong 的 release CI 用 `-tags "with_quic with_v2ray_api"` 编译 sing-box（linux amd64 和 arm64），附上 checksum，并注明对应的上游 tag，以满足 GPLv3 提供源码的要求。
 实现时需要确认当前版本的 sing-box 仍然支持 v2ray_api。
 
@@ -994,6 +1009,9 @@ oolong/
 - 配置渲染：给定输入，输出与 golden JSON 一致。CI 中如果有 xray 和 sing-box 的二进制，再跑一遍 `xray run -test` 和 `sing-box check`。
 - seq 逻辑：重发不会把新增量混进已封好的批次；进程重启后 state 能恢复；409 时能正确重新编号。
 - 本地配额：`remaining` 用完后，该用户从渲染出的配置中消失。
+- 启动：dash 不可达时，用 `last-sync.json` 启动子进程。
+- 有真实二进制时：经 VLESS 和 TUIC 访问 `127.0.0.1` 和 `localhost` 上的服务都被拦截。
+- 需要真实二进制或公网的测试，只在设置了对应的环境变量时运行，不从 PATH 中查找二进制。
 
 **dash**：建议使用 vitest 和 `@cloudflare/vitest-pool-workers`，配合本地 D1。
 
@@ -1020,7 +1038,7 @@ sync 和订阅的行为另由 `bench/` 的一致性测试从外部检验（PLAN.
 | 同步方式 | 每 300 秒自动同步一次（§4.3） |
 | 每日用量 | 保留，只按用户和日期记录，不区分节点；节点只保留本月总流量 |
 | 依赖清单（2026-12-02） | PLAN.md "开工前的决定"中的清单，包括 dash 新增的 `gts`、`vitest` 和 `@cloudflare/vitest-pool-workers` |
+| agent 启动（2026-12-02） | 先用 `last-sync.json` 运行，再做第一次 sync（§4.3） |
+| 2FA 尝试次数（2026-12-02） | 连续失败 5 次锁定 15 分钟（§6.4） |
 
-**待决定**
-
-1. 旧的 `room.caffeine.ink/sub/*` 重定向保留多久。
+**待决定**：见 [ISSUES.md](ISSUES.md) 的"待处理"。
