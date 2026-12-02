@@ -963,4 +963,80 @@ describe('auth flows and chatroom migration compatibility', () => {
       .first<{totp_failures: number; totp_locked_until: number | null}>();
     expect(afterNextFail).toEqual({totp_failures: 1, totp_locked_until: null});
   });
+
+  it('restarts 2FA failure count from 1 after lockout expires without staying locked', async () => {
+    const userId = 'u_lock_exp';
+    const plainSecret = generateSecret();
+    const encSecret = await chatroomEncrypt(plainSecret, env.ENCRYPTION_KEY);
+    const hash = await bcrypt.hash('password123', 10);
+
+    await env.DB.prepare(
+      `INSERT INTO users
+         (id, username, email, email_verified, password_hash, role, totp_secret, totp_enabled, disabled, created_at)
+       VALUES (?, 'lockexpuser', 'lockexp@example.com', 1, ?, 'user', ?, 1, 0, ?)`,
+    )
+      .bind(userId, hash, encSecret, Date.now())
+      .run();
+
+    const step1 = await apiJson('/api/auth/login', 'POST', {
+      identifier: 'lockexpuser',
+      password: 'password123',
+    });
+    expect(step1.status).toBe(200);
+    const {ticket} = (await step1.json()) as {ticket: string};
+
+    // 5 failures trigger lockout (totp_failures = 5, totp_locked_until > now)
+    for (let i = 0; i < 5; i++) {
+      const r = await apiJson('/api/auth/login/2fa', 'POST', {
+        ticket,
+        code: '000000',
+      });
+      expect(r.status).toBe(401);
+    }
+
+    // Expire the lockout while totp_failures is still 5
+    await env.DB.prepare('UPDATE users SET totp_locked_until = ? WHERE id = ?')
+      .bind(Date.now() - 1000, userId)
+      .run();
+
+    // First wrong code after expiry restarts count at 1 and clears the lock
+    const firstAfter = await apiJson('/api/auth/login/2fa', 'POST', {
+      ticket,
+      code: '000000',
+    });
+    expect(firstAfter.status).toBe(401);
+    const rowAfterFirst = await env.DB.prepare(
+      'SELECT totp_failures, totp_locked_until FROM users WHERE id = ?',
+    )
+      .bind(userId)
+      .first<{totp_failures: number; totp_locked_until: number | null}>();
+    expect(rowAfterFirst).toEqual({totp_failures: 1, totp_locked_until: null});
+
+    // Next 3 wrong codes are still allowed (total 4 after expiry) and do not lock yet
+    for (let i = 0; i < 3; i++) {
+      const r = await apiJson('/api/auth/login/2fa', 'POST', {
+        ticket,
+        code: '000000',
+      });
+      expect(r.status).toBe(401);
+    }
+    const rowAfterFour = await env.DB.prepare(
+      'SELECT totp_failures, totp_locked_until FROM users WHERE id = ?',
+    )
+      .bind(userId)
+      .first<{totp_failures: number; totp_locked_until: number | null}>();
+    expect(rowAfterFour).toEqual({totp_failures: 4, totp_locked_until: null});
+
+    // 5th wrong code locks again, and 6th returns 429
+    const fifthAfter = await apiJson('/api/auth/login/2fa', 'POST', {
+      ticket,
+      code: '000000',
+    });
+    expect(fifthAfter.status).toBe(401);
+    const sixthAfter = await apiJson('/api/auth/login/2fa', 'POST', {
+      ticket,
+      code: '000000',
+    });
+    expect(sixthAfter.status).toBe(429);
+  });
 });
