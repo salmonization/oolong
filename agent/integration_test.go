@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -173,12 +174,15 @@ func TestRealXrayAndSingboxIntegration(t *testing.T) {
 	destAddr, stopDest := startRealityDest(t, "example.com")
 	defer stopDest()
 
-	// Local HTTP server on 127.0.0.1 to verify geoip:private / ip_is_private blocking.
+	// Local HTTP server on 127.0.0.1 to verify private IP and localhost blocking.
+	var privateHits atomic.Int32
 	privateHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		privateHits.Add(1)
 		_, _ = w.Write([]byte("should-be-blocked"))
 	})
 	privateSrv := httptest.NewServer(privateHandler)
 	defer privateSrv.Close()
+	privatePort := privateSrv.Listener.Addr().(*net.TCPAddr).Port
 
 	vlessPort := reserveTCPPort(t)
 	tuicPort := reserveUDPPort(t)
@@ -358,14 +362,32 @@ func TestRealXrayAndSingboxIntegration(t *testing.T) {
 		t.Fatalf("TUIC proxy request failed: code=%d len=%d err=%v", code, len(body), err)
 	}
 
-	// Verify private IP destination is blocked on both VLESS and TUIC.
-	if c, b, err := httpGetViaProxy(t, vlessClientPort, privateSrv.URL); err == nil &&
-		c == http.StatusOK && strings.Contains(string(b), "should-be-blocked") {
-		t.Fatalf("VLESS did not block private IP destination!")
+	// Verify both 127.0.0.1 and localhost destinations are blocked on VLESS and TUIC.
+	privateTargets := []string{
+		fmt.Sprintf("http://127.0.0.1:%d/", privatePort),
+		fmt.Sprintf("http://localhost:%d/", privatePort),
 	}
-	if c, b, err := httpGetViaProxy(t, tuicClientPort, privateSrv.URL); err == nil &&
-		c == http.StatusOK && strings.Contains(string(b), "should-be-blocked") {
-		t.Fatalf("TUIC did not block private IP destination!")
+	proxies := []struct {
+		name string
+		port int
+	}{
+		{"VLESS", vlessClientPort},
+		{"TUIC", tuicClientPort},
+	}
+	for _, px := range proxies {
+		for _, target := range privateTargets {
+			c, b, err := httpGetViaProxy(t, px.port, target)
+			if err == nil && c == http.StatusOK &&
+				strings.Contains(string(b), "should-be-blocked") {
+				t.Fatalf("%s did not block private target %s", px.name, target)
+			}
+			if hits := privateHits.Load(); hits != 0 {
+				t.Fatalf(
+					"%s reached private server via %s (hits=%d)",
+					px.name, target, hits,
+				)
+			}
+		}
 	}
 
 	// Optionally log raw QueryStatsResponse bytes from real xray and sing-box
