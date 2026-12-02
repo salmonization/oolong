@@ -11,6 +11,15 @@ export default defineConfig(async () => {
 
   return {
     plugins: [
+      // wrangler.toml loads templates/*.yaml as text; do the same here.
+      {
+        name: 'yaml-as-text',
+        transform(code: string, id: string) {
+          return id.endsWith('.yaml')
+            ? `export default ${JSON.stringify(code)};`
+            : undefined;
+        },
+      },
       cloudflareTest({
         main: './src/index.ts',
         miniflare: {

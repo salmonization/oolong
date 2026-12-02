@@ -21,6 +21,12 @@ SOURCE_URL = "https://github.com/salmonization/oolong"
 #   RESEND_API_KEY        - required in production; omitted in dev to log emails to console
 #   TURNSTILE_SECRET_KEY  - optional; enables Turnstile verification on signup/login/forgot
 
+# templates/mihomo.yaml is bundled into the Worker as a string (§6.5).
+[[rules]]
+type = "Text"
+globs = ["**/*.yaml"]
+fallthrough = true
+
 [[d1_databases]]
 binding = "DB"
 database_name = "oolong"
