@@ -90,12 +90,14 @@ export type TwoFactorCheckResult =
   | {status: 'invalid'};
 
 /**
- * Verifies a user's TOTP or recovery code with shared lockout enforcement (§6.4):
- * - Rejects immediately without checking codes while totp_locked_until > now.
- * - On failure, increments totp_failures; on reaching 5 consecutive failures,
- *   sets totp_locked_until = now + 15m and resets totp_failures to 0.
- * - On success, clears totp_failures/totp_locked_until only when non-zero/non-null
- *   so steady-state valid TOTP logins do not write to D1.
+ * Verifies a user's TOTP or recovery code with atomic reserve-first lockout (§6.4):
+ * - Reserves one attempt via a conditional UPDATE before checking the code.
+ *   If totp_locked_until is in the future, 0 rows match and the attempt is rejected
+ *   with 'locked' without checking any code.
+ * - On reservation, an expired lock restarts totp_failures at 1; otherwise increments
+ *   by 1 and sets totp_locked_until = now + 15m when reaching 5.
+ * - On success (including the 5th attempt), resets totp_failures to 0 and clears the lock.
+ * - On failure, does not write again.
  */
 export async function verifyUserTwoFactor(
   c: Context<AppEnv>,
@@ -103,12 +105,39 @@ export async function verifyUserTwoFactor(
   code: string,
   now = Date.now(),
 ): Promise<TwoFactorCheckResult> {
-  if (user.totp_locked_until !== null && user.totp_locked_until > now) {
-    return {status: 'locked', lockedUntil: user.totp_locked_until};
-  }
-
   if (!user.totp_secret || !c.env.ENCRYPTION_KEY) {
     return {status: 'invalid'};
+  }
+
+  const lockUntil = now + TOTP_LOCKOUT_MS;
+  const reserve = await c.env.DB.prepare(
+    `UPDATE users
+     SET totp_failures = CASE
+           WHEN totp_locked_until IS NOT NULL AND totp_locked_until <= ?1 THEN 1
+           ELSE totp_failures + 1
+         END,
+         totp_locked_until = CASE
+           WHEN totp_locked_until IS NOT NULL AND totp_locked_until <= ?1 THEN NULL
+           WHEN totp_failures + 1 >= ?2 THEN ?3
+           ELSE NULL
+         END
+     WHERE id = ?4
+       AND (totp_locked_until IS NULL OR totp_locked_until <= ?1)`,
+  )
+    .bind(now, TOTP_MAX_FAILURES, lockUntil, user.id)
+    .run();
+
+  if (!reserve.meta.changes) {
+    let currentLock = user.totp_locked_until;
+    if (currentLock === null || currentLock <= now) {
+      const latest = await c.env.DB.prepare(
+        'SELECT totp_locked_until FROM users WHERE id = ?',
+      )
+        .bind(user.id)
+        .first<{totp_locked_until: number | null}>();
+      currentLock = latest?.totp_locked_until ?? lockUntil;
+    }
+    return {status: 'locked', lockedUntil: currentLock};
   }
 
   let plainSecret: string;
@@ -120,13 +149,11 @@ export async function verifyUserTwoFactor(
 
   const trimmed = code.trim();
   if (await verifyTotpCode(trimmed, plainSecret)) {
-    if (user.totp_failures > 0 || user.totp_locked_until !== null) {
-      await c.env.DB.prepare(
-        'UPDATE users SET totp_failures = 0, totp_locked_until = NULL WHERE id = ?',
-      )
-        .bind(user.id)
-        .run();
-    }
+    await c.env.DB.prepare(
+      'UPDATE users SET totp_failures = 0, totp_locked_until = NULL WHERE id = ?',
+    )
+      .bind(user.id)
+      .run();
     return {status: 'ok', usedRecoveryCode: false};
   }
 
@@ -147,19 +174,9 @@ export async function verifyUserTwoFactor(
         }
       }
     } catch {
-      // Fall through to record failure.
+      return {status: 'invalid'};
     }
   }
-
-  const lockUntil = now + TOTP_LOCKOUT_MS;
-  await c.env.DB.prepare(
-    `UPDATE users
-     SET totp_failures = CASE WHEN totp_failures + 1 >= ?1 THEN 0 ELSE totp_failures + 1 END,
-         totp_locked_until = CASE WHEN totp_failures + 1 >= ?1 THEN ?2 ELSE NULL END
-     WHERE id = ?3`,
-  )
-    .bind(TOTP_MAX_FAILURES, lockUntil, user.id)
-    .run();
 
   return {status: 'invalid'};
 }

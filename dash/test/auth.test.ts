@@ -495,7 +495,7 @@ describe('auth flows and chatroom migration compatibility', () => {
     }
   });
 
-  it('locks 2FA for 15 minutes after 5 consecutive failures across login/2fa and reset, and writes D1 minimally (§6.4)', async () => {
+  it('reserves 2FA attempts before verifying, locks for 15 minutes after 5 failures across login/2fa and reset (§6.4)', async () => {
     const {default: app} = await import('../src/index');
     const userId = 'u_lock1';
     const plainSecret = generateSecret();
@@ -540,20 +540,41 @@ describe('auth flows and chatroom migration compatibility', () => {
         period: 30,
       });
 
-    // Helper to count UPDATE users writes during a single app.fetch call
+    // Helper to count UPDATE users executions and total modified rows per request
     const runCountingUserWrites = async (
       path: string,
       body: Record<string, unknown>,
     ) => {
-      let userUpdates = 0;
+      let userUpdateCalls = 0;
+      let userRowsChanged = 0;
       const wrappedDb = new Proxy(env.DB, {
         get(target, prop, receiver) {
           if (prop === 'prepare') {
             return (sql: string) => {
-              if (/^\s*UPDATE\s+users\b/i.test(sql)) {
-                userUpdates++;
+              const stmt = target.prepare(sql);
+              if (!/^\s*UPDATE\s+users\b/i.test(sql)) {
+                return stmt;
               }
-              return target.prepare(sql);
+              const wrapStmt = (s: D1PreparedStatement): D1PreparedStatement =>
+                new Proxy(s, {
+                  get(sTarget, sProp, sReceiver) {
+                    if (sProp === 'bind') {
+                      return (...args: unknown[]) =>
+                        wrapStmt(sTarget.bind(...args));
+                    }
+                    if (sProp === 'run') {
+                      return async () => {
+                        userUpdateCalls++;
+                        const result = await sTarget.run();
+                        userRowsChanged += result.meta.changes ?? 0;
+                        return result;
+                      };
+                    }
+                    const v = Reflect.get(sTarget, sProp, sReceiver);
+                    return typeof v === 'function' ? v.bind(sTarget) : v;
+                  },
+                });
+              return wrapStmt(stmt);
             };
           }
           const val = Reflect.get(target, prop, receiver);
@@ -569,47 +590,52 @@ describe('auth flows and chatroom migration compatibility', () => {
         body: JSON.stringify(body),
       });
       const res = await app.fetch(req, {...env, DB: wrappedDb});
-      return {res, userUpdates};
+      return {res, userUpdateCalls, userRowsChanged};
     };
 
-    // Steady-state valid TOTP login: 0 writes to users table
+    // Valid TOTP login writes users twice: 1 reserve + 1 clear on success (§6.4)
     const cleanOk = await runCountingUserWrites('/api/auth/login/2fa', {
       ticket,
       code: await validTotp(),
     });
     expect(cleanOk.res.status).toBe(200);
-    expect(cleanOk.userUpdates).toBe(0);
+    expect(cleanOk.userUpdateCalls).toBe(2);
+    expect(cleanOk.userRowsChanged).toBe(2);
 
-    // 2 failures then a valid TOTP resets totp_failures to 0
-    for (let i = 0; i < 2; i++) {
+    // 4 failures (1 write each, no write on failure) then 5th valid TOTP still succeeds and unlocks
+    for (let i = 0; i < 4; i++) {
       const fail = await runCountingUserWrites('/api/auth/login/2fa', {
         ticket,
         code: '000000',
       });
       expect(fail.res.status).toBe(401);
-      expect(fail.userUpdates).toBe(1);
+      expect(fail.userUpdateCalls).toBe(1);
+      expect(fail.userRowsChanged).toBe(1);
     }
-    const rowAfter2 = await env.DB.prepare(
+    const rowAfter4 = await env.DB.prepare(
       'SELECT totp_failures, totp_locked_until FROM users WHERE id = ?',
     )
       .bind(userId)
       .first<{totp_failures: number; totp_locked_until: number | null}>();
-    expect(rowAfter2).toEqual({totp_failures: 2, totp_locked_until: null});
+    expect(rowAfter4).toEqual({totp_failures: 4, totp_locked_until: null});
 
-    const resetOk = await runCountingUserWrites('/api/auth/login/2fa', {
+    // 5th attempt sets lock on reserve, verifies code, succeeds and clears count + lock
+    const fifthOk = await runCountingUserWrites('/api/auth/login/2fa', {
       ticket,
       code: await validTotp(),
     });
-    expect(resetOk.res.status).toBe(200);
-    expect(resetOk.userUpdates).toBe(1);
-
-    // Next valid TOTP login writes 0 times again
-    const cleanAgain = await runCountingUserWrites('/api/auth/login/2fa', {
-      ticket,
-      code: await validTotp(),
+    expect(fifthOk.res.status).toBe(200);
+    expect(fifthOk.userUpdateCalls).toBe(2);
+    expect(fifthOk.userRowsChanged).toBe(2);
+    const rowAfterFifthOk = await env.DB.prepare(
+      'SELECT totp_failures, totp_locked_until FROM users WHERE id = ?',
+    )
+      .bind(userId)
+      .first<{totp_failures: number; totp_locked_until: number | null}>();
+    expect(rowAfterFifthOk).toEqual({
+      totp_failures: 0,
+      totp_locked_until: null,
     });
-    expect(cleanAgain.res.status).toBe(200);
-    expect(cleanAgain.userUpdates).toBe(0);
 
     // 3 failures on login/2fa + 2 failures on password reset = 5 -> locked for 15m
     const beforeLock = Date.now();
@@ -634,20 +660,20 @@ describe('auth flows and chatroom migration compatibility', () => {
     )
       .bind(userId)
       .first<{totp_failures: number; totp_locked_until: number | null}>();
-    expect(lockedRow?.totp_failures).toBe(0);
+    expect(lockedRow?.totp_failures).toBe(5);
     expect(lockedRow?.totp_locked_until).not.toBeNull();
     expect(lockedRow!.totp_locked_until!).toBeGreaterThanOrEqual(
       beforeLock + 15 * 60 * 1000,
     );
 
-    // During lockout: valid TOTP rejected with 429 and 0 user writes
+    // During lockout: valid TOTP rejected with 429 and 0 user rows modified
     const lockedTotp = await runCountingUserWrites('/api/auth/login/2fa', {
       ticket,
       code: await validTotp(),
     });
     expect(lockedTotp.res.status).toBe(429);
     expect(lockedTotp.res.headers.get('Retry-After')).toBeTruthy();
-    expect(lockedTotp.userUpdates).toBe(0);
+    expect(lockedTotp.userRowsChanged).toBe(0);
 
     // During lockout: valid recovery code rejected with 429 and NOT consumed
     const lockedRec = await apiJson('/api/auth/login/2fa', 'POST', {
@@ -680,7 +706,8 @@ describe('auth flows and chatroom migration compatibility', () => {
       code: await validTotp(),
     });
     expect(afterExpiry.res.status).toBe(200);
-    expect(afterExpiry.userUpdates).toBe(1);
+    expect(afterExpiry.userUpdateCalls).toBe(2);
+    expect(afterExpiry.userRowsChanged).toBe(2);
 
     const clearedRow = await env.DB.prepare(
       'SELECT totp_failures, totp_locked_until FROM users WHERE id = ?',
