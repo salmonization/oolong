@@ -494,4 +494,310 @@ describe('auth flows and chatroom migration compatibility', () => {
       hashSpy.mockRestore();
     }
   });
+
+  it('locks 2FA for 15 minutes after 5 consecutive failures across login/2fa and reset, and writes D1 minimally (§6.4)', async () => {
+    const {default: app} = await import('../src/index');
+    const userId = 'u_lock1';
+    const plainSecret = generateSecret();
+    const encSecret = await chatroomEncrypt(plainSecret, env.ENCRYPTION_KEY);
+    const recoveryCode = 'abcde-12345';
+    const recoveryHashes = [await sha256(recoveryCode + userId + plainSecret)];
+    const passwordHash = await bcrypt.hash('password123', 10);
+
+    await env.DB.prepare(
+      `INSERT INTO users
+         (id, username, email, email_verified, password_hash, role, totp_secret, totp_enabled, recovery_codes, disabled, created_at)
+       VALUES (?, 'lockuser', 'lock@example.com', 1, ?, 'user', ?, 1, ?, 0, ?)`,
+    )
+      .bind(
+        userId,
+        passwordHash,
+        encSecret,
+        JSON.stringify(recoveryHashes),
+        Date.now(),
+      )
+      .run();
+
+    // Seed a valid password reset token so we can test shared failure counting
+    const rawResetToken = 'aa'.repeat(32);
+    await env.DB.prepare(
+      "INSERT INTO email_tokens (token_hash, purpose, user_id, email, payload, expires_at) VALUES (?, 'reset', ?, 'lock@example.com', NULL, ?)",
+    )
+      .bind(await sha256(rawResetToken), userId, Date.now() + 15 * 60 * 1000)
+      .run();
+
+    const step1 = await apiJson('/api/auth/login', 'POST', {
+      identifier: 'lockuser',
+      password: 'password123',
+    });
+    const {ticket} = (await step1.json()) as {ticket: string};
+
+    const validTotp = async () =>
+      generate({
+        secret: plainSecret,
+        algorithm: 'sha1',
+        digits: 6,
+        period: 30,
+      });
+
+    // Helper to count UPDATE users writes during a single app.fetch call
+    const runCountingUserWrites = async (
+      path: string,
+      body: Record<string, unknown>,
+    ) => {
+      let userUpdates = 0;
+      const wrappedDb = new Proxy(env.DB, {
+        get(target, prop, receiver) {
+          if (prop === 'prepare') {
+            return (sql: string) => {
+              if (/^\s*UPDATE\s+users\b/i.test(sql)) {
+                userUpdates++;
+              }
+              return target.prepare(sql);
+            };
+          }
+          const val = Reflect.get(target, prop, receiver);
+          return typeof val === 'function' ? val.bind(target) : val;
+        },
+      });
+      const req = new Request(`${ORIGIN}${path}`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      const res = await app.fetch(req, {...env, DB: wrappedDb});
+      return {res, userUpdates};
+    };
+
+    // Steady-state valid TOTP login: 0 writes to users table
+    const cleanOk = await runCountingUserWrites('/api/auth/login/2fa', {
+      ticket,
+      code: await validTotp(),
+    });
+    expect(cleanOk.res.status).toBe(200);
+    expect(cleanOk.userUpdates).toBe(0);
+
+    // 2 failures then a valid TOTP resets totp_failures to 0
+    for (let i = 0; i < 2; i++) {
+      const fail = await runCountingUserWrites('/api/auth/login/2fa', {
+        ticket,
+        code: '000000',
+      });
+      expect(fail.res.status).toBe(401);
+      expect(fail.userUpdates).toBe(1);
+    }
+    const rowAfter2 = await env.DB.prepare(
+      'SELECT totp_failures, totp_locked_until FROM users WHERE id = ?',
+    )
+      .bind(userId)
+      .first<{totp_failures: number; totp_locked_until: number | null}>();
+    expect(rowAfter2).toEqual({totp_failures: 2, totp_locked_until: null});
+
+    const resetOk = await runCountingUserWrites('/api/auth/login/2fa', {
+      ticket,
+      code: await validTotp(),
+    });
+    expect(resetOk.res.status).toBe(200);
+    expect(resetOk.userUpdates).toBe(1);
+
+    // Next valid TOTP login writes 0 times again
+    const cleanAgain = await runCountingUserWrites('/api/auth/login/2fa', {
+      ticket,
+      code: await validTotp(),
+    });
+    expect(cleanAgain.res.status).toBe(200);
+    expect(cleanAgain.userUpdates).toBe(0);
+
+    // 3 failures on login/2fa + 2 failures on password reset = 5 -> locked for 15m
+    const beforeLock = Date.now();
+    for (let i = 0; i < 3; i++) {
+      const r = await apiJson('/api/auth/login/2fa', 'POST', {
+        ticket,
+        code: '000000',
+      });
+      expect(r.status).toBe(401);
+    }
+    for (let i = 0; i < 2; i++) {
+      const r = await apiJson('/api/auth/reset', 'POST', {
+        token: rawResetToken,
+        password: 'newpassword1',
+        code: '000000',
+      });
+      expect(r.status).toBe(401);
+    }
+
+    const lockedRow = await env.DB.prepare(
+      'SELECT totp_failures, totp_locked_until FROM users WHERE id = ?',
+    )
+      .bind(userId)
+      .first<{totp_failures: number; totp_locked_until: number | null}>();
+    expect(lockedRow?.totp_failures).toBe(0);
+    expect(lockedRow?.totp_locked_until).not.toBeNull();
+    expect(lockedRow!.totp_locked_until!).toBeGreaterThanOrEqual(
+      beforeLock + 15 * 60 * 1000,
+    );
+
+    // During lockout: valid TOTP rejected with 429 and 0 user writes
+    const lockedTotp = await runCountingUserWrites('/api/auth/login/2fa', {
+      ticket,
+      code: await validTotp(),
+    });
+    expect(lockedTotp.res.status).toBe(429);
+    expect(lockedTotp.res.headers.get('Retry-After')).toBeTruthy();
+    expect(lockedTotp.userUpdates).toBe(0);
+
+    // During lockout: valid recovery code rejected with 429 and NOT consumed
+    const lockedRec = await apiJson('/api/auth/login/2fa', 'POST', {
+      ticket,
+      code: recoveryCode,
+    });
+    expect(lockedRec.status).toBe(429);
+    const recStillIntact = await env.DB.prepare(
+      'SELECT recovery_codes FROM users WHERE id = ?',
+    )
+      .bind(userId)
+      .first<{recovery_codes: string}>();
+    expect(JSON.parse(recStillIntact!.recovery_codes)).toHaveLength(1);
+
+    // During lockout: password reset with valid TOTP also rejected with 429
+    const lockedReset = await apiJson('/api/auth/reset', 'POST', {
+      token: rawResetToken,
+      password: 'newpassword1',
+      code: await validTotp(),
+    });
+    expect(lockedReset.status).toBe(429);
+
+    // Simulate lockout expiry -> valid TOTP succeeds and clears totp_locked_until
+    await env.DB.prepare('UPDATE users SET totp_locked_until = ? WHERE id = ?')
+      .bind(Date.now() - 1000, userId)
+      .run();
+
+    const afterExpiry = await runCountingUserWrites('/api/auth/login/2fa', {
+      ticket,
+      code: await validTotp(),
+    });
+    expect(afterExpiry.res.status).toBe(200);
+    expect(afterExpiry.userUpdates).toBe(1);
+
+    const clearedRow = await env.DB.prepare(
+      'SELECT totp_failures, totp_locked_until FROM users WHERE id = ?',
+    )
+      .bind(userId)
+      .first<{totp_failures: number; totp_locked_until: number | null}>();
+    expect(clearedRow).toEqual({totp_failures: 0, totp_locked_until: null});
+  });
+
+  it('rejects requests with an expired session and removes it', async () => {
+    const hash = await bcrypt.hash('password123', 10);
+    await env.DB.prepare(
+      `INSERT INTO users
+         (id, username, email, email_verified, password_hash, role, disabled, created_at)
+       VALUES ('u_exp1', 'expuser', 'exp@example.com', 1, ?, 'user', 0, ?)`,
+    )
+      .bind(hash, Date.now())
+      .run();
+
+    const loginRes = await apiJson('/api/auth/login', 'POST', {
+      identifier: 'expuser',
+      password: 'password123',
+    });
+    expect(loginRes.status).toBe(200);
+    const cookie = extractSessionCookie(loginRes);
+
+    // Expire the session in D1
+    await env.DB.prepare('UPDATE sessions SET expires_at = ? WHERE user_id = ?')
+      .bind(Date.now() - 1000, 'u_exp1')
+      .run();
+
+    const meRes = await SELF.fetch(`${ORIGIN}/api/me`, {
+      headers: {Cookie: cookie},
+    });
+    expect(meRes.status).toBe(401);
+
+    const remaining = await env.DB.prepare(
+      'SELECT COUNT(*) AS c FROM sessions WHERE user_id = ?',
+    )
+      .bind('u_exp1')
+      .first<{c: number}>();
+    expect(remaining?.c).toBe(0);
+  });
+
+  it('rejects an existing valid session after the account is disabled', async () => {
+    const hash = await bcrypt.hash('password123', 10);
+    await env.DB.prepare(
+      `INSERT INTO users
+         (id, username, email, email_verified, password_hash, role, disabled, created_at)
+       VALUES ('u_dis_sess', 'dissessuser', 'dissess@example.com', 1, ?, 'user', 0, ?)`,
+    )
+      .bind(hash, Date.now())
+      .run();
+
+    const loginRes = await apiJson('/api/auth/login', 'POST', {
+      identifier: 'dissessuser',
+      password: 'password123',
+    });
+    expect(loginRes.status).toBe(200);
+    const cookie = extractSessionCookie(loginRes);
+
+    // Disable account directly in DB while its unexpired session row still exists
+    await env.DB.prepare('UPDATE users SET disabled = 1 WHERE id = ?')
+      .bind('u_dis_sess')
+      .run();
+
+    const meRes = await SELF.fetch(`${ORIGIN}/api/me`, {
+      headers: {Cookie: cookie},
+    });
+    expect(meRes.status).toBe(403);
+  });
+
+  it('rejects a disabled user on 2FA login step 2 even with a valid ticket and TOTP code', async () => {
+    const userId = 'u_dis_2fa';
+    const plainSecret = generateSecret();
+    const encSecret = await chatroomEncrypt(plainSecret, env.ENCRYPTION_KEY);
+    const hash = await bcrypt.hash('password123', 10);
+
+    await env.DB.prepare(
+      `INSERT INTO users
+         (id, username, email, email_verified, password_hash, role, totp_secret, totp_enabled, disabled, created_at)
+       VALUES (?, 'dis2fauser', 'dis2fa@example.com', 1, ?, 'user', ?, 1, 0, ?)`,
+    )
+      .bind(userId, hash, encSecret, Date.now())
+      .run();
+
+    // Obtain a valid 2FA ticket while account is active
+    const step1 = await apiJson('/api/auth/login', 'POST', {
+      identifier: 'dis2fauser',
+      password: 'password123',
+    });
+    expect(step1.status).toBe(200);
+    const {ticket} = (await step1.json()) as {ticket: string};
+
+    // Account gets disabled before step 2 completes
+    await env.DB.prepare('UPDATE users SET disabled = 1 WHERE id = ?')
+      .bind(userId)
+      .run();
+
+    const validCode = await generate({
+      secret: plainSecret,
+      algorithm: 'sha1',
+      digits: 6,
+      period: 30,
+    });
+    const step2 = await apiJson('/api/auth/login/2fa', 'POST', {
+      ticket,
+      code: validCode,
+    });
+    expect(step2.status).toBe(401);
+    expect(step2.headers.get('Set-Cookie')).toBeNull();
+
+    const sessCount = await env.DB.prepare(
+      'SELECT COUNT(*) AS c FROM sessions WHERE user_id = ?',
+    )
+      .bind(userId)
+      .first<{c: number}>();
+    expect(sessCount?.c).toBe(0);
+  });
 });
