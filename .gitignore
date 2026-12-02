@@ -1,0 +1,16 @@
+.DS_Store
+
+# dash
+node_modules/
+.wrangler/
+.dev.vars
+# Each deployment keeps its own; only the example is committed.
+dash/wrangler.toml
+
+# agent build output
+agent/oolong-linux-*
+
+# chatroom export during migration: password hashes and TOTP secrets
+chatroom.sql
+chatroom.db
+import.sql

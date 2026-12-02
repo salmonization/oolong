@@ -68,7 +68,7 @@ flowchart LR
 
 主要决定：
 
-1. **只有 agent → dash 的出站请求。** oolong 在 VPS 上不监听任何端口，所以不占用 443、不需要放行防火墙。即使 dash 被攻破，攻击者也得不到一个进入 VPS 的入口。代价是配置改动要等到下一次同步才生效，默认最多 5 分钟；需要立即生效时，在 VPS 上执行 `sudo systemctl reload oolong`（§4.3）。
+1. **只有 agent → dash 的出站请求。** oolong 在 VPS 上不监听任何端口，所以不占用 443、不需要放行防火墙。即使 dash 被攻破，攻击者也得不到一个进入 VPS 的入口。代价是配置改动要等到下一次同步才生效，默认最多 5 分钟（§4.3）。
 2. **一次 sync 请求同时上报用量和拉取配置。** 每个周期只有一次往返，D1 的读写次数也最少。
 3. **agent 把 xray 和 sing-box 当作子进程管理**，而不是去 `systemctl restart` 其他 unit。这样只有一个 systemd unit；agent 能直接拿到子进程的报错并显示在 dash 上；agent 不需要 root；也不会和机器上已有的 `xray.service` 冲突。
 4. **私钥留在 VPS 上。** REALITY 私钥和 TUIC 证书私钥由 agent 生成，只上报公钥和证书指纹。D1 泄露不会连带泄露节点私钥。
@@ -130,7 +130,7 @@ sequenceDiagram
     P-->>A: 每用户上下行增量
     A->>A: pending += 增量；剩余流量用完的用户从配置中移除
   end
-  loop 每 interval 秒（默认 300），或收到 SIGHUP
+  loop 每 interval 秒（默认 300）
     A->>A: 没有在途批次时，把 pending 封成新批次（seq+1）并写入 state.json
     A->>D: POST /api/agent/v1/sync {batch, 节点状态}
     D->>DB: 一个 batch：last_seq、proxy_users、usage_daily、nodes 流量
@@ -140,16 +140,12 @@ sequenceDiagram
   end
 ```
 
-agent 按两种节奏工作，另外支持手动触发：
+agent 按两种节奏工作：
 
 - **本地，每 60 秒**：读取 stats，累加到 `pending`，在本地执行配额（§4.4）。这一步不访问网络。
 - **与 dash 同步，每 `interval` 秒（默认 300 秒）**：在同一个请求里上报用量、拉取配置。
-- **手动立即同步**：在 VPS 上执行 `sudo systemctl reload oolong`。systemd 会向 oolong 发送 SIGHUP，oolong 立即同步一次，结果写入日志（`journalctl -u oolong -n 20`）。operator 在网页上改完配置、不想等 5 分钟时用这个。
 
-拉取配置没有改成纯手动，原因有两个：
-
-- 新用户激活、月初解除超额、operator 封禁用户，都是靠同一次同步下发的。改成纯手动后，这些操作都要等有人 SSH 上去才能生效。
-- 拉取配置在 D1 中只读不写，几乎不占免费额度（§6.10）。
+同步必须是自动的。新用户激活、月初解除超额、operator 封禁用户，都是通过同步下发到 VPS 的。拉取配置在 D1 中只读不写，几乎不占免费额度（§6.10）。
 
 dash 不可达时，agent 保留在途批次，下一轮重发；同时继续使用上次的配置运行，并在本地执行配额。
 
@@ -158,7 +154,7 @@ dash 不可达时，agent 保留在途批次，下一轮重发；同时继续使
 **读取**
 
 - 两边都使用 V2Ray 兼容的 `StatsService/QueryStats`，参数 `reset=true`。xray 的服务路径是 `xray.app.stats.command`，sing-box 的是 `v2ray.core.app.stats.command`（需要以 `with_v2ray_api` tag 编译，见 §9.2）。
-- 沿用 salmonop 中手写的 protobuf 解码，不引入 xray 生成的 pb 代码。
+- 手写 protobuf 编解码，不引入 xray 生成的 pb 代码。只涉及三个消息：请求 `QueryStatsRequest{1: pattern string, 2: reset bool}`，响应 `QueryStatsResponse{1: repeated Stat}`，`Stat{1: name string, 2: value int64}`。gRPC 调用使用传原始字节的 codec。本机可以参考 salmonop 的实现。
 - 统计名格式为 `user>>>{uid}>>>traffic>>>uplink`。xray 的 `email` 和 sing-box 的 `name` 字段填用户 id（例如 `02001`）。
   这里不填 UUID，因为 UUID 是登录凭据，而这个字段会出现在日志里；也不填用户名，因为用户名可能被修改。chatroom 现在用 `username@caffeine`，改用户名后统计就会对不上。
 - 重启子进程之前一定先读一次 stats，否则上一轮的流量会丢失。这是 salmonop 已经踩过的坑。
@@ -266,7 +262,6 @@ Wants=network-online.target
 [Service]
 User=oolong
 ExecStart=/usr/local/bin/oolong -c /etc/oolong/oolong.yaml
-ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=5
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -545,6 +540,17 @@ SQLite 计算 SET 中的各个表达式时看到的都是旧值，所以 CASE �
 - **其他**：修改密码、修改邮箱、忘记密码都移植自 chatroom。配置了 `TURNSTILE_SECRET_KEY` 时，注册、登录、找回密码都要过 Turnstile。
 - **密码哈希**：bcrypt，cost 10，与迁移过来的哈希兼容。bcrypt 是整个 dash 中唯一耗 CPU 的操作，所以必须先通过 Turnstile 校验，再计算 bcrypt（chatroom 已经是这个顺序）。见 §6.10。
 
+**与 chatroom 兼容的格式**
+
+迁移过来的数据必须能直接使用，所以下面这些格式必须与 chatroom 完全一致。来源是 `lachsargument/chatroom` 的 `src/utils/security.ts`、`src/routes/auth.ts`、`src/routes/user.ts`。
+
+| 数据 | 格式 |
+|---|---|
+| `password_hash` | bcryptjs 生成的 `$2b$10$...`，用 `bcrypt.compare` 校验 |
+| `totp_secret` | `hex(iv) + ":" + hex(ciphertext)`。算法 AES-256-GCM，iv 为 12 字节随机数，密钥为 `SHA-256(UTF-8(ENCRYPTION_KEY))`；ciphertext 包含 WebCrypto 附加在末尾的 tag。明文是 otplib `generateSecret()` 生成的 base32 字符串 |
+| TOTP | SHA-1，6 位，周期 30 秒；校验时允许前后各 1 个周期（otplib `window: 1`）。otpauth URI 的 issuer 改用 `SITE_NAME`，chatroom 用的是 `coffeeroom`，这只影响新绑定的设备 |
+| 恢复码 | 共 10 个，格式 `xxxxx-xxxxx`（两段各 5 个十六进制字符）。存储为 JSON 数组，每个元素是 `hex(SHA-256(code + user_id + 明文 totp_secret))`。用掉的码从数组中删除 |
+
 ### 6.5 订阅
 
 | 路径 | 输出 |
@@ -586,7 +592,7 @@ SQLite 计算 SET 中的各个表达式时看到的都是旧值，所以 CASE �
   - "添加服务器"：输入名称后生成 token，token 只显示一次，同时给出安装命令。
   - 每个 agent 支持轮换 token 和删除。
   - 每个 agent 下列出它的节点，可以编辑：label、状态（off/test/on）、address、port；vless 的 `server_names`、`dest`、`xver`、short id（可重新生成）、`listen`、`accept_proxy_protocol`；tuic 的 `server_name`、`congestion_control`。
-  - 每个节点显示同步状态（已应用 / 等待 agent / 失败及错误原文），以及本月流量。状态为"等待 agent"时提示：最多等 5 分钟，或者在 VPS 上执行 `sudo systemctl reload oolong` 立即应用。
+  - 每个节点显示同步状态（已应用 / 等待 agent / 失败及错误原文），以及本月流量。
 - **`/op/users`**：在 chatroom 管理表格的基础上扩展，包括用户名、邮箱、角色、是否开启 2FA、配额（以 GB 输入）、已用流量、封禁开关、禁用账号、重置订阅 token、代用户激活。
 - **`/op/invites`**：创建、撤销、查看邀请码。
 - **`/op/settings`**：§6.1 中第三层的所有设置项。
@@ -670,7 +676,7 @@ operator 的每一次写操作，都在同一个 D1 batch 里写入 `audit_log`�
 
 **已经做的取舍**（2026-12-01 决定）：每日用量只按用户和日期记录，不区分节点。这样一个同时使用两个节点的用户每次只写一行。每日用量表本身保留。
 
-**如果写入还是不够**：调大 `sync_interval`。这不损失任何功能，单 agent 时配额判断也不会变松（§4.4）。代价是网页上的配置改动和用量数字都更新得更慢；配置改动可以用 `systemctl reload oolong` 立即应用。
+**如果写入还是不够**：调大 `sync_interval`。这不损失任何功能，单 agent 时配额判断也不会变松（§4.4）。代价是网页上的配置改动和用量数字都更新得更慢。
 
 如果有 5 台以上的服务器，或者有几百个活跃用户，直接上 Workers Paid（每月 5 美元，包含每月 5000 万行 D1 写入），不必再做以上取舍。
 
@@ -892,7 +898,7 @@ vless 改用 tcp/8443 之类的端口，网站完全不动。这是最简单的�
 ### 9.1 部署 dash
 
 ```sh
-git clone https://github.com/<you>/oolong && cd oolong/dash
+git clone https://github.com/salmonization/oolong && cd oolong/dash
 npm ci
 cp wrangler.toml.example wrangler.toml      # 修改 SITE_NAME、MAIL_FROM、routes
 npx wrangler d1 create oolong                # 把 database_id 填入 wrangler.toml
@@ -913,7 +919,7 @@ npx wrangler d1 execute oolong --remote --command "UPDATE users SET role = 'oper
 ### 9.2 部署节点
 
 ```sh
-curl -fsSLO https://github.com/<you>/oolong/releases/latest/download/install.sh
+curl -fsSLO https://github.com/salmonization/oolong/releases/latest/download/install.sh
 less install.sh
 sudo sh install.sh --dash https://dash.example.com --token <token> \
   --vless us-oregon-stable --tuic us-oregon-fast
@@ -953,7 +959,7 @@ oolong/
 │   ├── main.go              参数解析、主循环
 │   ├── config.go            oolong.yaml
 │   ├── sync.go              与 dash 的协议、state.json
-│   ├── stats.go             QueryStats，来自 salmonop
+│   ├── stats.go             QueryStats，手写 protobuf 编解码
 │   ├── xray.go              渲染配置、REALITY 密钥
 │   ├── singbox.go           渲染配置、自签证书
 │   ├── proc.go              子进程管理、应用与回滚
@@ -969,19 +975,16 @@ oolong/
 │   ├── install.sh
 │   ├── oolong.service
 │   └── examples/            Caddyfile、nginx.conf
+├── bench/                   T2b 的一致性测试和压测（PLAN.md B）
 ├── docs/DESIGN.md
-└── .github/workflows/release.yml
+└── .github/workflows/
+    ├── ci.yml
+    └── release.yml
 ```
 
-## 11. 里程碑
+## 11. 实施计划
 
-| 阶段 | 内容 | 完成标准 |
-|---|---|---|
-| M1 agent | 把 salmonop 和 oregonop 合并为 oolong；子进程管理；应用与回滚；state 和 seq；本地密钥 | 连接本地 `wrangler dev` 起的 dash，在测试 VM 上跑通 VLESS 和 TUIC，用量能正确累加 |
-| M2 dash 核心 | schema；移植认证代码；sync API；订阅；用户页面 | 新用户注册、激活、导入订阅后能够使用代理 |
-| M3 operator | servers、users、invites、settings、audit 页面 | 在网页上修改 SNI 后，一个周期内显示"已应用" |
-| M4 迁移 | `chatroom-export.sql`、本地演练、oregon 切换、chatroom 重定向 | §8 中的验证项全部通过 |
-| M5 打磨 | install.sh；release CI（包括 sing-box 构建）；README；xray 在线添加用户；Rate Limiting | 一个陌生人只看 README 就能部署成功 |
+任务拆分、顺序和进度见 [PLAN.md](../PLAN.md)；会话分工、审查和合并方式见 [WORKFLOW.md](WORKFLOW.md)。
 
 ## 12. 测试
 
@@ -999,6 +1002,8 @@ oolong/
 - 认领节点：属于其他 agent 的节点 id 会被拒绝。
 - 订阅：生成的 YAML 能被正确解析；label 中包含引号或换行时不会破坏结构。
 
+sync 和订阅的行为另由 `bench/` 的一致性测试从外部检验（PLAN.md B）。
+
 **端到端**：`wrangler dev` 加一台装有真实 xray 和 sing-box 的 VM，手工测试。
 
 ## 13. 决定记录
@@ -1012,10 +1017,10 @@ oolong/
 | 计费周期 | UTC 自然月 |
 | 许可证 | AGPL-3.0 |
 | Cloudflare 套餐 | 先用免费版（§6.10） |
-| 同步方式 | 每 300 秒自动同步一次，另可用 `systemctl reload oolong` 立即同步；不改成纯手动（§4.3） |
+| 同步方式 | 每 300 秒自动同步一次（§4.3） |
 | 每日用量 | 保留，只按用户和日期记录，不区分节点；节点只保留本月总流量 |
 
 **待决定**
 
 1. 旧的 `room.caffeine.ink/sub/*` 重定向保留多久。
-2. dash 的测试是否引入 vitest 和 `@cloudflare/vitest-pool-workers`（§12）。
+2. 依赖清单，包括 dash 新增的 `gts`、`vitest` 和 `@cloudflare/vitest-pool-workers`（清单见 PLAN.md 中的"开工前"）。

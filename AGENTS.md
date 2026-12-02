@@ -1,9 +1,16 @@
 # oolong
 
 Proxy node manager: a Go agent on each VPS (`agent/`) and a Cloudflare
-Worker dashboard (`dash/`). Read `docs/DESIGN.md` before changing
-anything, and update it when a design decision changes. `CLAUDE.md` is
-a symlink to this file.
+Worker dashboard (`dash/`). `CLAUDE.md` is a symlink to this file.
+
+- `docs/DESIGN.md`: the design. Only the design session edits it.
+- `docs/WORKFLOW.md`: who owns which path and branch, what a task and
+  a report hold, how work is reviewed and merged.
+- `PLAN.md`: the tasks (T1 to T6), their order, and what is current.
+
+An implementation session works only inside its component's path on
+its own branch (WORKFLOW.md). A gap in DESIGN.md goes into the report,
+or to the design session as a message when it blocks the work.
 
 ## Style
 
@@ -23,7 +30,7 @@ Format and lint:
 
 - Go: `cd agent && gofmt -w . && golangci-lint run` (finds
   `../.golangci.yml` by walking up)
-- TS/JS/JSON: `npx prettier --write dash`
+- TS/JS/JSON: `npx prettier --write dash bench`
 
 Agent (planned):
 
