@@ -6,6 +6,7 @@
 - [AGENTS.md](../AGENTS.md)：代码本身的规则。
 - [DESIGN.md](DESIGN.md)：系统设计。
 - [PLAN.md](../PLAN.md)：任务和进度。
+- [ISSUES.md](ISSUES.md)：实现和审查中发现的设计问题。
 
 本流程参照 shyake 的 `docs/WORKFLOW.md`。
 
@@ -15,7 +16,7 @@
 
 设计会话拥有以下文件，并直接在 `main` 上提交它们：
 
-- `docs/DESIGN.md`、本文件、`PLAN.md`、`AGENTS.md`
+- `docs/DESIGN.md`、`docs/ISSUES.md`、本文件、`PLAN.md`、`AGENTS.md`
 - 根目录的工具配置：`.editorconfig`、`.golangci.yml`、`.prettierrc`
 - CI：`.github/workflows/ci.yml`
 - 双实现的裁判：`bench/`
@@ -40,11 +41,15 @@
 
 - 新组件用新分支。
 - 实现会话不修改设计会话拥有的文件，也不碰其他组件的路径。需要跨组件改动时，在报告里提出，由设计会话安排。
-- 遇到 DESIGN.md 没写清楚的地方：
-  - 不影响其他工作时，写进报告，然后继续做不受影响的部分。
+- 遇到 DESIGN.md 没写清楚、前后矛盾或者看起来有错的地方，不要猜：
+  - 在 ISSUES.md 的"待处理"中加一条，然后继续做不受影响的部分。实现会话只能往 ISSUES.md 中添加条目，不修改已有的条目。
   - 卡住了，就给设计会话发消息。
-  - 设计会话把这些问题记入 DESIGN.md §13 的"待决定"。
 - 实现会话在自己的分支上提交。本机会话不 push；云端会话只 push 它自己的分支。提交信息遵循 Conventional Commits（`feat:`、`fix:`、`docs:`、`test:`、`chore:`），使用祈使语气、小写开头；唯一的 trailer 是 `Co-Authored-By`。
+- 每个提交只做一件事：PLAN.md 中的一个条目，或者一个修复。
+  - 每个提交都能单独通过构建和测试。
+  - 依赖锁文件和生成的文件单独提交（`chore:`）。
+  - 审查之后的修改用新的提交，不改写已经交出的提交。
+  - 这样审查可以逐个提交进行，复审时只看修复的提交，出问题时也能单独回退一个条目。
 
 ### maintainer
 
@@ -87,12 +92,17 @@ maintainer 负责：
 完成后，按 docs/WORKFLOW.md 中"一个任务"一节的要求写报告。
 ```
 
-报告包含：
+报告控制在 40 行左右，包含：
 
-- 改了什么。
-- 运行过的检查和测试：命令及其真实输出。
+- 提交列表（`git log --oneline <基线提交>..`）。改了什么写在提交信息里，报告中不再逐个文件列出。
+- 运行过的检查：每项一行，写命令、结果摘要和退出码。不贴完整输出，不用 `-v`。
 - 没有做、或者没有验证的部分。
-- 代码或测试做出的、而 DESIGN.md 没有规定的每一个选择。DESIGN.md 没写的选择是一个问题，不能靠猜。
+- 新增的 ISSUES.md 条目的标题。
+
+两类选择分开记录：
+
+- DESIGN.md 有意留给实现去定的细节，例如 ID 的格式、命令行参数：写在对应提交的提交信息里。
+- DESIGN.md 应该规定却没有规定的：写进 ISSUES.md。不能靠猜。
 
 ## 审查
 
@@ -111,10 +121,10 @@ maintainer 负责：
 
 ## 修改设计
 
-1. 问题来自报告、审查或 maintainer。
-2. 设计会话写出选项和各自的代价。
+1. 问题来自 ISSUES.md、审查或 maintainer。审查中发现的问题也先写进 ISSUES.md。
+2. 设计会话在条目中写出选项和各自的代价。
 3. maintainer 决定。
-4. 设计会话修改 DESIGN.md，把该问题从 §13 的"待决定"移到"已决定"，然后单独在 `main` 上提交。
+4. 设计会话修改 DESIGN.md，把条目移到"已解决"并写明结论；有取舍的决定同时记入 DESIGN.md §13。这些改动单独在 `main` 上提交。
 5. 每个受影响会话的下一个任务提示里，写明这个提交。
 
 ## 纠正变成检查
@@ -130,7 +140,8 @@ maintainer 负责：
 1. AGENTS.md
 2. 本文件
 3. PLAN.md 的"当前"一节
-4. DESIGN.md §13
+4. ISSUES.md 的"待处理"
+5. DESIGN.md §13
 
 然后看 `git log --oneline main`，以及上表中的各个分支。
 
