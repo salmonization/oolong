@@ -347,7 +347,7 @@ func TestRealXrayAndSingboxIntegration(t *testing.T) {
 		}},
 	})
 	stopTUICClient := startProxyClient(t, sbBin, tuicClientCfg)
-	defer stopTUICClient()
+	defer func() { stopTUICClient() }()
 	waitTCPReady(t, fmt.Sprintf("127.0.0.1:%d", tuicClientPort), 5*time.Second)
 
 	// Send real HTTP traffic through VLESS+REALITY.
@@ -480,6 +480,12 @@ func TestRealXrayAndSingboxIntegration(t *testing.T) {
 	if err != nil || code != http.StatusOK {
 		t.Fatalf("VLESS broken after rollback: code=%d err=%v", code, err)
 	}
+	// The rollback restarted the sing-box server, so the client's QUIC
+	// connection is dead. The client notices only at its idle timeout,
+	// about 30 s with sing-box 1.14.7 on macOS, so start a new client.
+	stopTUICClient()
+	stopTUICClient = startProxyClient(t, sbBin, tuicClientCfg)
+	waitTCPReady(t, fmt.Sprintf("127.0.0.1:%d", tuicClientPort), 5*time.Second)
 	code, _, err = httpGetViaProxy(t, tuicClientPort, "http://example.com/")
 	if err != nil || code != http.StatusOK {
 		t.Fatalf("TUIC broken after rollback: code=%d err=%v", code, err)
