@@ -64,6 +64,7 @@ Validation rules:
 
 - `username`: 4–16 chars matching `^[a-zA-Z0-9_]{4,16}$`, must contain at least one ASCII letter.
 - `password`: 8–72 characters (for signup, password change, and password reset).
+- 2FA lockout: 5 consecutive failed TOTP/recovery code attempts across `/api/auth/login/2fa` and `/api/auth/reset` lock 2FA verification for 15 minutes (`429 Too Many Requests` with `Retry-After` header).
 
 ### User (`/api/me`, requires `__Host-session`)
 

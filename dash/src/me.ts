@@ -266,7 +266,7 @@ me.post('/2fa/enable', async c => {
 
   const {codes, hashes} = await generateRecoveryCodes(authUser.id, plainSecret);
   await c.env.DB.prepare(
-    'UPDATE users SET totp_enabled = 1, recovery_codes = ? WHERE id = ?',
+    'UPDATE users SET totp_enabled = 1, recovery_codes = ?, totp_failures = 0, totp_locked_until = NULL WHERE id = ?',
   )
     .bind(JSON.stringify(hashes), authUser.id)
     .run();
@@ -305,7 +305,7 @@ me.post('/2fa/disable', async c => {
   }
 
   await c.env.DB.prepare(
-    'UPDATE users SET totp_enabled = 0, totp_secret = NULL, recovery_codes = NULL WHERE id = ?',
+    'UPDATE users SET totp_enabled = 0, totp_secret = NULL, recovery_codes = NULL, totp_failures = 0, totp_locked_until = NULL WHERE id = ?',
   )
     .bind(authUser.id)
     .run();

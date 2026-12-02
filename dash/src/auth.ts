@@ -81,24 +81,53 @@ async function checkTurnstileIfConfigured(
   return verifyTurnstile(token, secret, ip);
 }
 
-async function verifyTotpOrRecovery(
+export const TOTP_MAX_FAILURES = 5;
+export const TOTP_LOCKOUT_MS = 15 * 60 * 1000;
+
+export type TwoFactorCheckResult =
+  | {status: 'ok'; usedRecoveryCode: boolean}
+  | {status: 'locked'; lockedUntil: number}
+  | {status: 'invalid'};
+
+/**
+ * Verifies a user's TOTP or recovery code with shared lockout enforcement (§6.4):
+ * - Rejects immediately without checking codes while totp_locked_until > now.
+ * - On failure, increments totp_failures; on reaching 5 consecutive failures,
+ *   sets totp_locked_until = now + 15m and resets totp_failures to 0.
+ * - On success, clears totp_failures/totp_locked_until only when non-zero/non-null
+ *   so steady-state valid TOTP logins do not write to D1.
+ */
+export async function verifyUserTwoFactor(
   c: Context<AppEnv>,
   user: UserRow,
   code: string,
-): Promise<{valid: boolean; usedRecoveryCode: boolean}> {
-  if (!user.totp_secret || !c.env.ENCRYPTION_KEY) {
-    return {valid: false, usedRecoveryCode: false};
+  now = Date.now(),
+): Promise<TwoFactorCheckResult> {
+  if (user.totp_locked_until !== null && user.totp_locked_until > now) {
+    return {status: 'locked', lockedUntil: user.totp_locked_until};
   }
+
+  if (!user.totp_secret || !c.env.ENCRYPTION_KEY) {
+    return {status: 'invalid'};
+  }
+
   let plainSecret: string;
   try {
     plainSecret = await decrypt(user.totp_secret, c.env.ENCRYPTION_KEY);
   } catch {
-    return {valid: false, usedRecoveryCode: false};
+    return {status: 'invalid'};
   }
 
   const trimmed = code.trim();
   if (await verifyTotpCode(trimmed, plainSecret)) {
-    return {valid: true, usedRecoveryCode: false};
+    if (user.totp_failures > 0 || user.totp_locked_until !== null) {
+      await c.env.DB.prepare(
+        'UPDATE users SET totp_failures = 0, totp_locked_until = NULL WHERE id = ?',
+      )
+        .bind(user.id)
+        .run();
+    }
+    return {status: 'ok', usedRecoveryCode: false};
   }
 
   if (user.recovery_codes) {
@@ -110,19 +139,41 @@ async function verifyTotpOrRecovery(
         if (index !== -1) {
           hashedCodes.splice(index, 1);
           await c.env.DB.prepare(
-            'UPDATE users SET recovery_codes = ? WHERE id = ?',
+            'UPDATE users SET recovery_codes = ?, totp_failures = 0, totp_locked_until = NULL WHERE id = ?',
           )
             .bind(JSON.stringify(hashedCodes), user.id)
             .run();
-          return {valid: true, usedRecoveryCode: true};
+          return {status: 'ok', usedRecoveryCode: true};
         }
       }
     } catch {
-      return {valid: false, usedRecoveryCode: false};
+      // Fall through to record failure.
     }
   }
 
-  return {valid: false, usedRecoveryCode: false};
+  const lockUntil = now + TOTP_LOCKOUT_MS;
+  await c.env.DB.prepare(
+    `UPDATE users
+     SET totp_failures = CASE WHEN totp_failures + 1 >= ?1 THEN 0 ELSE totp_failures + 1 END,
+         totp_locked_until = CASE WHEN totp_failures + 1 >= ?1 THEN ?2 ELSE NULL END
+     WHERE id = ?3`,
+  )
+    .bind(TOTP_MAX_FAILURES, lockUntil, user.id)
+    .run();
+
+  return {status: 'invalid'};
+}
+
+function twoFactorLockedResponse(c: Context<AppEnv>, lockedUntil: number) {
+  const retryAfter = Math.max(1, Math.ceil((lockedUntil - Date.now()) / 1000));
+  c.header('Retry-After', String(retryAfter));
+  return c.json(
+    {
+      error: 'Too many failed 2FA attempts. Try again later.',
+      retry_after: retryAfter,
+    },
+    429,
+  );
 }
 
 async function createSessionAndSetCookie(
@@ -564,8 +615,11 @@ auth.post('/api/auth/login/2fa', async c => {
     return c.json({error: 'Invalid or unavailable account'}, 401);
   }
 
-  const verification = await verifyTotpOrRecovery(c, user, code);
-  if (!verification.valid) {
+  const verification = await verifyUserTwoFactor(c, user, code);
+  if (verification.status === 'locked') {
+    return twoFactorLockedResponse(c, verification.lockedUntil);
+  }
+  if (verification.status !== 'ok') {
     return c.json({error: 'Invalid verification code'}, 401);
   }
 
@@ -692,8 +746,11 @@ auth.post('/api/auth/reset', async c => {
     if (!code) {
       return c.json({error: '2FA code is required', totp_required: true}, 400);
     }
-    const verification = await verifyTotpOrRecovery(c, user, code);
-    if (!verification.valid) {
+    const verification = await verifyUserTwoFactor(c, user, code, now);
+    if (verification.status === 'locked') {
+      return twoFactorLockedResponse(c, verification.lockedUntil);
+    }
+    if (verification.status !== 'ok') {
       return c.json({error: 'Invalid 2FA code'}, 401);
     }
   }

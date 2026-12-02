@@ -41,6 +41,8 @@ export interface UserRow {
   totp_secret: string | null;
   totp_enabled: number;
   recovery_codes: string | null;
+  totp_failures: number;
+  totp_locked_until: number | null;
   disabled: number;
   created_at: number;
 }
