@@ -104,11 +104,11 @@ T2a 的审查（2026-12-02）发现的问题。不阻塞 T2b、T4、T6。
 - 去掉上面每一项检查后，至少一个测试失败。
 - `tsc --noEmit`、`gts lint`、`prettier --check`、测试都通过。
 
-### T2a.2 dash-core 修复（分支 `dash-core`，ISSUES.md "2FA 锁定可以被并发请求绕过"决定后开始）
+### T2a.2 dash-core 修复（分支 `dash-core`）
 
 T2a.1 的审查（2026-12-02）发现的问题。
 
-1. 按 ISSUES.md 的决定修改 2FA 尝试次数的实现（§6.4）。
+1. 2FA 尝试次数改为先占用一次尝试、再校验（§6.4）。
 2. 补测试：
    - 并发提交错误的码之后，锁仍然有效，正确的码也被拒绝。
    - 用恢复码校验成功后，计数清零。
@@ -245,7 +245,7 @@ T2b 的裁判。由设计会话编写，不交给参加比较的会话。只使�
 - CI 检查 agent、dash 和 install.sh。
 - agent 在 P3 之前没有新任务。
 - 下一步：
-  - maintainer 决定 ISSUES.md 中的"2FA 锁定可以被并发请求绕过"，然后下发 T2a.2。
+  - maintainer 下发 T2a.2。
   - 设计会话编写 B。B 提交后，下发 T2b 的两个会话。
   - T4、T6 现在可以开始。
   - maintainer 决定 ISSUES.md 中其他待处理的条目。

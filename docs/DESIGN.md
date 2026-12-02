@@ -392,7 +392,7 @@ CREATE TABLE users (
   totp_secret    TEXT,               -- AES-GCM(ENCRYPTION_KEY), chatroom format
   totp_enabled   INTEGER NOT NULL DEFAULT 0,
   recovery_codes TEXT,               -- JSON array of sha256(code + id + secret)
-  totp_failures  INTEGER NOT NULL DEFAULT 0,  -- consecutive failed codes (§6.4)
+  totp_failures  INTEGER NOT NULL DEFAULT 0,  -- attempts since last success (§6.4)
   totp_locked_until INTEGER,         -- ms epoch; no code is checked before it
   disabled       INTEGER NOT NULL DEFAULT 0,
   created_at     INTEGER NOT NULL
@@ -546,10 +546,12 @@ SQLite 计算 SET 中的各个表达式时看到的都是旧值，所以 CASE �
 - **会话**：cookie 名为 `__Host-session`（Secure、HttpOnly、SameSite=Lax），值为 32 字节随机数；D1 中只存它的 sha256；有效期 7 天。提供会话列表和撤销功能（移植 chatroom 的 sessions 页面）。
 - **2FA**：TOTP 加 10 个恢复码，算法与 chatroom 相同，迁移过来的数据可以直接使用。
 - **2FA 尝试次数**：所有校验 TOTP 码或恢复码的地方（登录第二步、重置密码、关闭 2FA）共用 `users.totp_failures`。
-  - 校验失败时加 1。连续失败满 5 次，把 `totp_locked_until` 设为 15 分钟之后，并把计数清零。
-  - 锁定期间直接拒绝，不做校验。校验成功时清零。
-  - 只在失败时，以及失败之后的第一次成功时写 D1。
-  - 否则一张 5 分钟有效的票据可以无限次尝试，拿到密码的人能在几分钟内暴力猜出 6 位码。
+  - 校验之前，先用一条带条件的 UPDATE 占用一次尝试。条件是 `totp_locked_until` 为 NULL 或者已经过去；没有行被更新，说明正在锁定，直接拒绝，不做校验。
+  - 占用时，锁已经过期的，计数从 1 重新开始，否则加 1。计数到 5 时，同时把 `totp_locked_until` 设为 15 分钟之后。
+  - 校验成功时，计数清零，锁清空。校验失败时不再写。第 5 次尝试仍然会被校验，成功了也会解锁。
+  - 每次尝试写 1 次 D1，成功时再写 1 次。2FA 登录很少，对 §6.10 的写入额度没有影响。
+  - 必须先占用、再校验。先校验、后记录时，并发的请求都读到"未锁定"，一批并发请求有多少个，就能试多少次（ISSUES.md，2026-12-02）。
+  - 不限制次数的话，一张 5 分钟有效的票据可以无限次尝试，拿到密码的人能在几分钟内暴力猜出 6 位码。
 - **operator 必须开启 2FA** 才能访问 `/api/op/*`，否则返回 403 并提示开启。operator 可以修改所有节点的配置，所以这一条不能省。
 - **其他**：修改密码、修改邮箱、忘记密码都移植自 chatroom。配置了 `TURNSTILE_SECRET_KEY` 时，注册、登录、找回密码都要过 Turnstile。
 - **密码哈希**：bcrypt，cost 10，与迁移过来的哈希兼容。bcrypt 是整个 dash 中唯一耗 CPU 的操作，所以必须先通过 Turnstile 校验，再计算 bcrypt（chatroom 已经是这个顺序）。见 §6.10。
@@ -1040,6 +1042,6 @@ sync 和订阅的行为另由 `bench/` 的一致性测试从外部检验（PLAN.
 | 每日用量 | 保留，只按用户和日期记录，不区分节点；节点只保留本月总流量 |
 | 依赖清单（2026-12-02） | PLAN.md "开工前的决定"中的清单，包括 dash 新增的 `gts`、`vitest` 和 `@cloudflare/vitest-pool-workers` |
 | agent 启动（2026-12-02） | 先用 `last-sync.json` 运行，再做第一次 sync（§4.3） |
-| 2FA 尝试次数（2026-12-02） | 连续失败 5 次锁定 15 分钟（§6.4） |
+| 2FA 尝试次数（2026-12-02） | 先占用一次尝试再校验，5 次之后锁定 15 分钟；每次尝试写一次 D1（§6.4） |
 
 **待决定**：见 [ISSUES.md](ISSUES.md) 的"待处理"。
