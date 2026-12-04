@@ -11,15 +11,11 @@ oolong 只是自用：把 chatroom 的代理功能拆成独立的站点。2026-1
 
 ## 剩下的
 
-1. **dash 小修**（分支 `dash-core`）
-   1. 2FA 先占用一次尝试、再校验，并补测试：并发提交错误的码之后锁仍然有效；用恢复码成功后计数清零（§6.4）。这一条就是已经下发的 T2a.2。
-   2. 关闭 2FA 需要密码加 TOTP 码或恢复码（§6.4）。
-   3. `@cloudflare/vitest-pool-workers` 换成 `@cloudflare/vitest-plugin`，单独一个 `chore:` 提交。
-   4. operator 改名为 admin，新增 mod 角色（§2、§6.4）。dash 还没部署过，直接改 `0001_init.sql`；`/api/op/*` 改为 `/api/admin/*`；admin 可以在用户管理中设置和撤销 mod。`bench/seed.sql` 和 bench 的测试在同一个提交里跟着改。
+1. **dash 小修**：完成（2026-12-04）。2FA 先占用一次尝试再校验；关闭 2FA 要验证码；换用 `@cloudflare/vitest-plugin`；operator 改名为 admin，新增 mod。
 2. **sync 和订阅**（分支 `sync`，`dash/src/agent.ts`、`dash/src/sub.ts`、`dash/templates/`）
    - 按 §5、§4.4、§6.3、§6.5 实现。订阅的规则参考 chatroom 的 `routes/proxy.ts`。
    - sync 和订阅已完成，已合并（2026-12-04）：bench 29 项通过，`mihomo -t` 通过；3 个用户、2 个节点的 sync 写 9 行，空闲的 sync 写 1 行。
-   - 还差 mihomo 模板和分流规则的 API（§6.5、§6.8），等第 1 项第 4 条的改名和 mod 角色合并后再做。加测试：
+   - 还差 mihomo 模板和分流规则的 API（§6.5、§6.8）。加测试：
      - 改模板后订阅随之变化，恢复默认后变回来；缺少占位符的模板被拒绝。
      - mod 能改规则，不能改模板；规则中带换行、冒号或 YAML 结构时，输出仍是一行字符串。
      - 每次修改都写入审计日志。
@@ -38,5 +34,4 @@ oolong 只是自用：把 chatroom 的代理功能拆成独立的站点。2026-1
 
 ## 当前
 
-- dash 小修第 1 项（T2a.2）已下发。
-- 下一步：T2a.2 合并后做 dash 小修第 4 条（改名和 mod），然后是模板和规则的 API。
+- 下一步：mihomo 模板和分流规则的 API。
