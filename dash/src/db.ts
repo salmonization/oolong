@@ -19,6 +19,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   notice: '',
   show_ranking: false,
   sync_interval: DEFAULT_SYNC_INTERVAL,
+  min_agent_version: null,
 };
 
 export function currentPeriod(now = new Date()): string {
@@ -135,6 +136,7 @@ export async function getSettings(db: D1Database): Promise<AppSettings> {
     notice,
     show_ranking: showRanking,
     sync_interval: syncInterval,
+    min_agent_version: map.get('min_agent_version') || null,
   };
 }
 

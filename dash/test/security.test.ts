@@ -47,7 +47,7 @@ describe('security headers, CSRF, stubs, and schema triggers', () => {
     expect(res3.status).toBe(403);
   });
 
-  it('mounts T2b 501 stubs at /api/agent/v1 and /sub without CSRF interference', async () => {
+  it('reaches /api/agent/v1 and /sub without an Origin header', async () => {
     // Agent endpoint does not require Origin header
     const syncRes = await SELF.fetch(`${ORIGIN}/api/agent/v1/sync`, {
       method: 'POST',
@@ -57,7 +57,8 @@ describe('security headers, CSRF, stubs, and schema triggers', () => {
       },
       body: JSON.stringify({}),
     });
-    expect(syncRes.status).toBe(501);
+    // 401 from the token check, not 403 from the CSRF check.
+    expect(syncRes.status).toBe(401);
 
     for (const path of [
       '/sub/abc123',
@@ -66,7 +67,7 @@ describe('security headers, CSRF, stubs, and schema triggers', () => {
       '/sub/abc123/shadowrocket',
     ]) {
       const subRes = await SELF.fetch(`${ORIGIN}${path}`);
-      expect(subRes.status).toBe(501);
+      expect(subRes.status).toBe(404);
     }
   });
 

@@ -1,0 +1,113 @@
+# Default mihomo template (DESIGN.md §6.5). The dash replaces three
+# placeholder lines, keeping their indentation:
+#   {{proxies}}     the node entries, exactly once, under `proxies:`
+#   {{node-names}}  one `- "label"` item per node, any number of times
+#   {{rules}}       the routing rules edited on /mod/rules, exactly once
+proxies:
+  {{proxies}}
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies:
+      {{node-names}}
+      - DIRECT
+  - name: Claude
+    type: select
+    proxies:
+      - Proxy
+      {{node-names}}
+      - DIRECT
+  - name: GPT
+    type: select
+    proxies:
+      - Proxy
+      {{node-names}}
+      - DIRECT
+  - name: AdBlock
+    type: select
+    proxies:
+      - REJECT
+      - DIRECT
+rules:
+  {{rules}}
+  # === Claude ===
+  - DOMAIN-SUFFIX,anthropic.com,Claude
+  - DOMAIN-SUFFIX,claude.ai,Claude
+  - DOMAIN-SUFFIX,claude.com,Claude
+  - DOMAIN-SUFFIX,clau.de,Claude
+  - DOMAIN-SUFFIX,claudemcpclient.com,Claude
+  - DOMAIN-SUFFIX,claudemcpcontent.com,Claude
+  - DOMAIN-SUFFIX,claudeusercontent.com,Claude
+  - DOMAIN,servd-anthropic-website.b-cdn.net,Claude
+  - DOMAIN,anthropic.com.cdn.cloudflare.net,Claude
+  - DOMAIN,anthropic.auth0.com,Claude
+  - DOMAIN,anthropic-com.ghost.io,Claude
+  - DOMAIN-SUFFIX,sentry.io,Claude
+  - DOMAIN-SUFFIX,statsigapi.net,Claude
+  - DOMAIN,browser-intake-us5-datadoghq.com,Claude
+  - DOMAIN-KEYWORD,datadog,Claude
+  - DOMAIN-KEYWORD,sift,Claude
+  - DOMAIN-SUFFIX,intercom.io,Claude
+  - DOMAIN-SUFFIX,intercomcdn.com,Claude
+  - DOMAIN,cdn.usefathom.com,Claude
+  - GEOSITE,category-ntp,Claude
+  - IP-CIDR,160.79.104.0/21,Claude,no-resolve
+  - IP-CIDR6,2607:6bc0::/32,Claude,no-resolve
+  - IP-ASN,399358,Claude,no-resolve
+  # === GPT ===
+  - DOMAIN-SUFFIX,openai.com,GPT
+  - DOMAIN-SUFFIX,chatgpt.com,GPT
+  - DOMAIN-SUFFIX,chat.com,GPT
+  - DOMAIN-SUFFIX,sora.com,GPT
+  - DOMAIN-SUFFIX,oaistatic.com,GPT
+  - DOMAIN-SUFFIX,oaiusercontent.com,GPT
+  - DOMAIN-SUFFIX,crixet.com,GPT
+  - DOMAIN-SUFFIX,client-api.arkoselabs.com,GPT
+  - DOMAIN,openai-api.arkoselabs.com,GPT
+  - DOMAIN-SUFFIX,chatgpt.livekit.cloud,GPT
+  - DOMAIN-SUFFIX,host.livekit.cloud,GPT
+  - DOMAIN-SUFFIX,turn.livekit.cloud,GPT
+  # === Others ===
+  - GEOIP,private,DIRECT,no-resolve
+  - GEOSITE,category-ads-all,AdBlock
+  - GEOSITE,gfw,Proxy
+  - GEOSITE,geolocation-!cn,Proxy
+  - GEOSITE,cn,DIRECT
+  - GEOIP,CN,DIRECT
+  - MATCH,Proxy
+dns:
+  enable: true
+  listen: "0.0.0.0:1053"
+  prefer-h3: false
+  use-hosts: true
+  use-system-hosts: true
+  respect-rules: false
+  ipv6: false
+  default-nameserver:
+    - "223.5.5.5"
+  enhanced-mode: "fake-ip"
+  fake-ip-range: "198.18.0.1/16"
+  fake-ip-filter:
+    - "*.lan"
+    - "localhost.ptlogin2.qq.com"
+  nameserver-policy:
+    www.baidu.com: "114.114.114.114"
+    geosite:cn: "https://doh.pub/dns-query"
+  nameserver:
+    - "https://dns.google/dns-query#Proxy"
+    - "https://dns.cloudflare.com/dns-query#Proxy"
+  fallback:
+    - "tls://8.8.4.4#Proxy"
+    - "tls://1.1.1.1#Proxy"
+  proxy-server-nameserver:
+    - "https://doh.pub/dns-query"
+  fallback-filter:
+    geoip: true
+    geoip-code: "CN"
+    geosite: []
+    ipcidr:
+      - "240.0.0.0/4"
+    domain:
+      - "+.google.com"
+      - "+.facebook.com"
+      - "+.youtube.com"

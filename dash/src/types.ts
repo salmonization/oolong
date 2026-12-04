@@ -161,4 +161,5 @@ export interface AppSettings {
   notice: string;
   show_ranking: boolean;
   sync_interval: number;
+  min_agent_version: string | null;
 }
