@@ -1,5 +1,5 @@
 // Shared helpers for the conformance tests and the load test.
-// Node built-ins only (PLAN.md B).
+// Node built-ins only.
 
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
@@ -205,7 +205,7 @@ export function sub(urlPath, userAgent) {
 }
 
 // The first assertion of every test, so that against the 501 stubs each
-// test fails on the endpoint it covers (PLAN.md B).
+// test fails on the endpoint it covers.
 export function expectStatus(res, want) {
   assert.equal(
     res.status,

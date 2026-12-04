@@ -351,7 +351,7 @@ token 放在 `oolong.yaml` 中（0600），或者通过 `EnvironmentFile=` 提�
 **dash 的处理顺序**
 
 1. 用 `sha256(token)` 查找 agent，找不到返回 401。
-2. **认领节点**：请求中的节点 id 不存在时，创建它（`status = 'off'`，归属这个 agent，label 等于 id）。operator 也可以预先在网页上创建同名节点，agent 首次 sync 时会认领。节点已属于另一个 agent 时，不下发这个节点，也不记录它的状态，并在响应的 `errors`（字符串数组，写明节点 id）中报错，防止被冒领。
+2. **认领节点**：请求中的节点 id 不存在时，创建它（`status = 'off'`，归属这个 agent，label 等于 id，`port` 为 443，协议设置取默认值，与 operator 新建节点时相同）。operator 启用之前会在网页上修改。operator 也可以预先在网页上创建同名节点，agent 首次 sync 时会认领。节点已属于另一个 agent 时，不下发这个节点，也不记录它的状态，并在响应的 `errors`（字符串数组，写明节点 id）中报错，防止被冒领。
 3. **记账**（有 batch 时）：一个 D1 batch，依次执行：更新 `agents.last_seq`；累加 `proxy_users`；按用户和日期 upsert `usage_daily`（同一用户在不同节点上的用量合并为一行）；累加 `nodes` 的本月流量。如果触发器报 `stale_seq`，按 §4.4 的表格处理。
 4. **记录状态**：`last_seen_at`、各组件版本、`last_ip`（取 `CF-Connecting-IP`）；每个节点的 `public_key`、`cert_sha256`、`applied_revision`、`error`。除 `last_seen_at` 外，这些字段只在变化时才写。节点的 `address` 为空时，用 `CF-Connecting-IP` 填充。注意：如果 VPS 优先走 IPv6 出站，这里会填入 IPv6 地址，operator 需要确认一下。
 5. **返回**：这个 agent 名下的所有节点（包括 `off` 的），以及允许使用代理的用户列表。
@@ -359,6 +359,8 @@ token 放在 `oolong.yaml` 中（0600），或者通过 `EnvironmentFile=` 提�
 **允许的用户** = 已激活代理，且账号未禁用，且未被手动封禁，且本期未超额。所有节点共用这一份列表。
 
 **其他状态码**：400 表示请求不合法（§6.9）；401 表示 token 无效；409 表示 seq 落后（§4.4），响应体为 `{"last_seq": 1041}`；426 表示 agent 版本低于 `min_agent_version`，此时 agent 记录日志，并继续使用上次的配置运行。
+
+`min_agent_version` 存在 `settings` 表中，没有这一项就不检查。版本按 `x.y.z` 逐段比较数字（`0.10.0` 大于 `0.9.0`）；不是 `x.y.z` 形式的版本（例如测试构建的 `dev-<commit>`）不检查。
 
 ---
 
@@ -378,7 +380,7 @@ token 放在 `oolong.yaml` 中（0600），或者通过 `EnvironmentFile=` 提�
 |---|---|---|
 | `wrangler.toml` 的 `[vars]` | `SITE_NAME`、`MAIL_FROM`、`SOURCE_URL`（页脚源码链接，§9.3）、`TURNSTILE_SITE_KEY`（可选） | 部署时设置 |
 | secrets | `ENCRYPTION_KEY`（加密 TOTP 密钥）、`RESEND_API_KEY`、`TURNSTILE_SECRET_KEY`（可选） | `wrangler secret put` |
-| D1 `settings` 表 | `signup_mode`、`default_quota_bytes`、`notice`、`show_ranking`、`sync_interval`（默认 300） | operator 在网页上修改 |
+| D1 `settings` 表 | `signup_mode`、`default_quota_bytes`（默认 50 GiB）、`notice`、`show_ranking`、`sync_interval`（默认 300）、`min_agent_version`（默认不检查，§5） | operator 在网页上修改 |
 
 ### 6.2 数据模型
 
@@ -553,8 +555,9 @@ SQLite 计算 SET 中的各个表达式时看到的都是旧值，所以 CASE �
   - 占用时，锁已经过期的，计数从 1 重新开始，否则加 1。计数到 5 时，同时把 `totp_locked_until` 设为 15 分钟之后。
   - 校验成功时，计数清零，锁清空。校验失败时不再写。第 5 次尝试仍然会被校验，成功了也会解锁。
   - 每次尝试写 1 次 D1，成功时再写 1 次。2FA 登录很少，对 §6.10 的写入额度没有影响。
-  - 必须先占用、再校验。先校验、后记录时，并发的请求都读到"未锁定"，一批并发请求有多少个，就能试多少次（ISSUES.md，2026-12-02）。
+  - 必须先占用、再校验。先校验、后记录时，并发的请求都读到"未锁定"，一批并发请求有多少个，就能试多少次（2026-12-02 审查发现）。
   - 不限制次数的话，一张 5 分钟有效的票据可以无限次尝试，拿到密码的人能在几分钟内暴力猜出 6 位码。
+- **关闭 2FA**：需要当前密码，加上 TOTP 码或恢复码。只凭会话和密码不能关掉 2FA。
 - **operator 必须开启 2FA** 才能访问 `/api/op/*`，否则返回 403 并提示开启。operator 可以修改所有节点的配置，所以这一条不能省。
 - **其他**：修改密码、修改邮箱、忘记密码都移植自 chatroom。配置了 `TURNSTILE_SECRET_KEY` 时，注册、登录、找回密码都要过 Turnstile。
 - **密码哈希**：bcrypt，cost 10，与迁移过来的哈希兼容。bcrypt 是整个 dash 中唯一耗 CPU 的操作，所以必须先通过 Turnstile 校验，再计算 bcrypt（chatroom 已经是这个顺序）。见 §6.10。
@@ -582,7 +585,7 @@ SQLite 计算 SET 中的各个表达式时看到的都是旧值，所以 CASE �
 - 订阅包含 `status = 'on'` 的节点；operator 自己的订阅还包含 `status = 'test'` 的节点。
 - 缺少 `address`、`public_key` 或 `cert_sha256` 的节点会被跳过。
 - 超额或被封禁的用户仍然能拉到订阅，这样客户端可以显示用量。账号被禁用时返回 404。
-- 响应头：`Subscription-Userinfo: upload=..; download=..; total=..; expire=0`、`Profile-Update-Interval: 12`、`Content-Disposition`（文件名取 `SITE_NAME`）。
+- 响应头：`Subscription-Userinfo: upload=..; download=..; total=..; expire=0`（不限流量时 `total=0`）、`Profile-Update-Interval: 12`、`Content-Disposition`（文件名取 `SITE_NAME`）。
 
 **mihomo 模板**：分流规则、代理组和 DNS 配置从 chatroom `proxy.ts` 的硬编码字符串移到 `dash/templates/mihomo.yaml`，在构建时打包进 Worker。
 模板中用一个占位符表示节点列表。部署者修改这个文件即可定制自己的规则。
@@ -624,6 +627,7 @@ operator 的每一次写操作，都在同一个 D1 batch 里写入 `audit_log`�
 | 方法和路径 | 认证 | 用途 |
 |---|---|---|
 | `GET /sub/:token[/mihomo\|uri\|shadowrocket]` | sub token | 订阅 |
+| `GET /api/config` | 无 | 页面需要的公开配置：`SITE_NAME`、`SOURCE_URL`、Turnstile site key、`signup_mode` |
 | `POST /api/auth/signup`、`GET /auth/verify` | Turnstile | 注册、验证邮箱 |
 | `POST /api/auth/login`、`POST /api/auth/login/2fa`、`POST /api/auth/logout` | Turnstile | 登录、登出 |
 | `POST /api/auth/forgot`、`POST /api/auth/reset` | Turnstile | 找回密码 |
@@ -640,7 +644,7 @@ operator 的每一次写操作，都在同一个 D1 batch 里写入 `audit_log`�
 
 ### 6.9 安全
 
-- **XSS**：chatroom 的 `admin/proxy.html` 和 `user/proxy.html` 都把用户名直接拼进 `innerHTML`，存在 XSS。新页面只用 `textContent` 或经过转义的 helper 构建 DOM。设置 CSP `default-src 'self'`，所有脚本都放在独立文件里；chatroom 中的内联主题脚本也要移到文件中。
+- **XSS**：chatroom 的 `admin/proxy.html` 和 `user/proxy.html` 都把用户名直接拼进 `innerHTML`，存在 XSS。新页面只用 `textContent` 或经过转义的 helper 构建 DOM。设置 CSP `default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`（二维码是 `data:` 图片）；配置了 Turnstile 时，`script-src` 和 `frame-src` 再允许 `https://challenges.cloudflare.com`。所有脚本都放在独立文件里；chatroom 中的内联主题脚本也要移到文件中。
 - **CSRF**：cookie 使用 SameSite=Lax；所有修改状态的 API 都要求 `Content-Type: application/json`，并且 `Origin` 必须与本站一致。
 - **token 存储**：sub token 是 192 位随机数，明文存储，因为用户需要反复查看它（与 chatroom 相同，迁移也需要）。agent token、session id 和邮件链接 token 都只存 sha256。
 - **agent 端点**：只接受 token 认证，不读取 cookie。所有字段都要校验：用量必须是非负整数；单条记录不超过 10 TB；数组长度有上限；未知的 uid 直接忽略。校验不通过时返回 400，不记账，也不记录任何状态。
@@ -866,11 +870,11 @@ vless 改用 tcp/8443 之类的端口，网站完全不动。这是最简单的�
 | `users.two_factor_enabled` | `totp_enabled` | |
 | `users.signup_date` | `created_at` | |
 | `proxy_users.xray_uuid` | `proxy_users.uuid` | 保持不变，现有客户端不用改 UUID |
-| `proxy_users.sub_token` | `proxy_users.sub_token` | 保持不变，旧订阅链接经重定向后继续可用 |
+| `proxy_users.sub_token` | `proxy_users.sub_token` | 保持不变，用户只需把订阅链接的域名换成新的 |
 | `static_quota` | `quota_bytes` | |
-| `static_used` | `down_bytes`（`up_bytes = 0`），`period` 取 `updated_at` 所在的月份；若该月就是切换当月，再写一行 `usage_daily`（日期为当月 1 日） | 旧系统不区分上下行。补写的那一行让本月每日用量之和等于已用量 |
+| `static_used` | `down_bytes`（`up_bytes = 0`），`period` 取 `updated_at` 所在的月份；`static_used > 0` 时再写一行 `usage_daily`（日期为该月 1 日，`down = static_used`） | 旧系统不区分上下行。chatroom 在用户下次访问时才把上个月归档，所以 `static_used` 可能属于一个还没归档的旧月份，这一行让它也进入历史 |
 | `static_is_blocked = 1` 且 `static_used < static_quota` | `blocked = 1` | 只迁移手动封禁；超额封禁由新逻辑自动推导 |
-| `proxy_usage_history` | 每月一行 `usage_daily`，`day` 取 `'YYYY-MM-01'`，`down = static_used + dynamic_used` | 让历史用量表照常显示 |
+| `proxy_usage_history` | 每月一行 `usage_daily`，`day` 取 `'YYYY-MM-01'`，`down = static_used + dynamic_used` | 用户的月度历史全部迁移，用量页面照常显示。与上一行落在同一个月时，两者相加，合成一行 |
 | `agent.yaml` 中的 `legacy_clients`（2 个 UUID） | 两个伪用户 `legacy-1`、`legacy-2`：`password_hash` 为 NULL，`quota_bytes` 为 NULL | 不限流量，也不能登录 |
 | `proxy_nodes`、`proxy_checkins`、`dynamic_*` | 不迁移 | 节点由 agent 重新注册；salmon 已退役 |
 | `sessions`、`oats`、`invites`、`pending_*` 等 | 不迁移 | 用户重新登录即可 |
@@ -900,11 +904,7 @@ vless 改用 tcp/8443 之类的端口，网站完全不动。这是最简单的�
    3. `systemctl disable --now xray sing-box`，然后 `systemctl enable --now oolong`。代理会中断几秒钟。
    4. 在 dash 上把两个节点设为 `on`，确认它们显示为"已应用"。
 5. **验证**：用客户端分别连接 us-oregon-stable 和 us-oregon-fast；从公网访问 shyake 网页，应返回 200；在 dash 上确认用量在增长。
-6. **修改 chatroom**：
-   - `/sub/*` 返回 308，重定向到 dash 的同一路径。mihomo 使用的 Go HTTP 客户端会自动跟随重定向。
-   - `/user/proxy` 和 `/admin/proxy` 改成提示新地址的页面。
-   - 几周之后，用一个新的 chatroom migration 删除 `proxy_*` 表。
-7. **通知用户**：新的网址；账号和密码不变（迁移之后两边的密码各自独立，不再同步）；建议把订阅链接更新为新域名。
+6. **通知用户**：新的网址；账号和密码不变（迁移之后两边的密码各自独立，不再同步）；订阅链接要换成新域名，token 不变。chatroom 不做重定向（2026-12-04 决定），旧链接何时停用由 maintainer 在 chatroom 中自行处理。
 
 **回退**：停止 oolong，然后执行 `systemctl enable --now xray sing-box salmonop oregonop`。oolong 从未修改旧服务的配置文件，chatroom 的 D1 数据也没有被改动。
 
@@ -996,7 +996,7 @@ oolong/
 │   ├── install.sh
 │   ├── oolong.service
 │   └── examples/            Caddyfile、nginx.conf
-├── bench/                   T2b 的一致性测试和压测（PLAN.md B）
+├── bench/                   sync 和订阅的一致性测试
 ├── docs/DESIGN.md
 └── .github/workflows/
     ├── ci.yml
@@ -1005,7 +1005,7 @@ oolong/
 
 ## 11. 实施计划
 
-任务拆分、顺序和进度见 [PLAN.md](../PLAN.md)；会话分工、审查和合并方式见 [WORKFLOW.md](WORKFLOW.md)。
+任务、顺序和进度见 [PLAN.md](../PLAN.md)。
 
 ## 12. 测试
 
@@ -1026,7 +1026,7 @@ oolong/
 - 认领节点：属于其他 agent 的节点 id 会被拒绝。
 - 订阅：生成的 YAML 能被正确解析；label 中包含引号或换行时不会破坏结构。
 
-sync 和订阅的行为另由 `bench/` 的一致性测试从外部检验（PLAN.md B）。
+sync 和订阅的行为另由 `bench/` 的一致性测试从外部检验（`bench/README.md`）。
 
 **端到端**：`wrangler dev` 加一台装有真实 xray 和 sing-box 的 VM，手工测试。
 
@@ -1047,4 +1047,6 @@ sync 和订阅的行为另由 `bench/` 的一致性测试从外部检验（PLAN.
 | agent 启动（2026-12-02） | 先用 `last-sync.json` 运行，再做第一次 sync（§4.3） |
 | 2FA 尝试次数（2026-12-02） | 先占用一次尝试再校验，5 次之后锁定 15 分钟；每次尝试写一次 D1（§6.4） |
 
-**待决定**：见 [ISSUES.md](ISSUES.md) 的"待处理"。
+| 精简（2026-12-04） | 只是自用：T2b 只写一份，不做双实现和 staging 压测；不做 chatroom 重定向；去掉 WORKFLOW.md 和 ISSUES.md，小的细节由写代码的人决定并写进提交信息 |
+| sync 和订阅的细节（2026-12-04） | 认领的节点用 443 和默认设置；`min_agent_version` 存在 `settings` 中；不限流量时 `total=0`（§5、§6.5） |
+| dash 的细节（2026-12-04） | 默认配额 50 GiB；`GET /api/config`；CSP 的具体内容；关闭 2FA 需要密码加 TOTP 码或恢复码；`@cloudflare/vitest-pool-workers` 换成改名后的 `@cloudflare/vitest-plugin`（§6.1、§6.4、§6.8、§6.9） |

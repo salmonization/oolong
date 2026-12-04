@@ -1,8 +1,7 @@
 name: CI
 
-# The checks of WORKFLOW.md "审查" steps 2 and 3. Each component gets
-# its job when it is merged. The agent tests that need real xray and
-# sing-box binaries skip here; the review runs them (step 5).
+# Format, lint and test each component. The agent tests that need real
+# xray and sing-box binaries skip here; run them locally (AGENTS.md).
 
 on:
   push:
