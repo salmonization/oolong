@@ -90,12 +90,11 @@ export type TwoFactorCheckResult =
   | {status: 'invalid'};
 
 /**
- * Verifies a user's TOTP or recovery code with shared lockout enforcement (§6.4):
- * - Rejects immediately without checking codes while totp_locked_until > now.
- * - On failure, increments totp_failures; on reaching 5 consecutive failures,
- *   sets totp_locked_until = now + 15m and resets totp_failures to 0.
- * - On success, clears totp_failures/totp_locked_until only when non-zero/non-null
- *   so steady-state valid TOTP logins do not write to D1.
+ * Verifies a user's TOTP or recovery code under the shared lockout (§6.4).
+ *
+ * One attempt is reserved with a conditional UPDATE before the code is
+ * checked. Checking first and recording afterwards let a burst of
+ * concurrent requests all read "not locked" and each try a code.
  */
 export async function verifyUserTwoFactor(
   c: Context<AppEnv>,
@@ -103,14 +102,29 @@ export async function verifyUserTwoFactor(
   code: string,
   now = Date.now(),
 ): Promise<TwoFactorCheckResult> {
-  if (user.totp_locked_until !== null && user.totp_locked_until > now) {
-    return {status: 'locked', lockedUntil: user.totp_locked_until};
+  // Reserve an attempt; an expired lock starts the count again at 1.
+  const count =
+    'CASE WHEN totp_locked_until IS NOT NULL THEN 1 ELSE totp_failures + 1 END';
+  const reserved = await c.env.DB.prepare(
+    `UPDATE users
+        SET totp_failures = ${count},
+            totp_locked_until = CASE WHEN ${count} >= ?1 THEN ?2 ELSE NULL END
+      WHERE id = ?3 AND (totp_locked_until IS NULL OR totp_locked_until <= ?4)`,
+  )
+    .bind(TOTP_MAX_FAILURES, now + TOTP_LOCKOUT_MS, user.id, now)
+    .run();
+  if (reserved.meta.changes === 0) {
+    const lockedUntil = await c.env.DB.prepare(
+      'SELECT totp_locked_until FROM users WHERE id = ?',
+    )
+      .bind(user.id)
+      .first<number | null>('totp_locked_until');
+    return {status: 'locked', lockedUntil: lockedUntil ?? now};
   }
 
   if (!user.totp_secret || !c.env.ENCRYPTION_KEY) {
     return {status: 'invalid'};
   }
-
   let plainSecret: string;
   try {
     plainSecret = await decrypt(user.totp_secret, c.env.ENCRYPTION_KEY);
@@ -120,47 +134,39 @@ export async function verifyUserTwoFactor(
 
   const trimmed = code.trim();
   if (await verifyTotpCode(trimmed, plainSecret)) {
-    if (user.totp_failures > 0 || user.totp_locked_until !== null) {
-      await c.env.DB.prepare(
-        'UPDATE users SET totp_failures = 0, totp_locked_until = NULL WHERE id = ?',
-      )
-        .bind(user.id)
-        .run();
-    }
+    await c.env.DB.prepare(
+      'UPDATE users SET totp_failures = 0, totp_locked_until = NULL WHERE id = ?',
+    )
+      .bind(user.id)
+      .run();
     return {status: 'ok', usedRecoveryCode: false};
   }
 
-  if (user.recovery_codes) {
-    try {
-      const hashedCodes = JSON.parse(user.recovery_codes) as string[];
-      if (Array.isArray(hashedCodes)) {
-        const inputHash = await hashRecoveryCode(trimmed, user.id, plainSecret);
-        const index = hashedCodes.indexOf(inputHash);
-        if (index !== -1) {
-          hashedCodes.splice(index, 1);
-          await c.env.DB.prepare(
-            'UPDATE users SET recovery_codes = ?, totp_failures = 0, totp_locked_until = NULL WHERE id = ?',
-          )
-            .bind(JSON.stringify(hashedCodes), user.id)
-            .run();
-          return {status: 'ok', usedRecoveryCode: true};
-        }
+  let hashedCodes: unknown;
+  try {
+    hashedCodes = JSON.parse(user.recovery_codes ?? '[]');
+  } catch {
+    hashedCodes = [];
+  }
+  if (Array.isArray(hashedCodes)) {
+    const inputHash = await hashRecoveryCode(trimmed, user.id, plainSecret);
+    const index = hashedCodes.indexOf(inputHash);
+    if (index !== -1) {
+      hashedCodes.splice(index, 1);
+      // Matching the old list makes a recovery code single-use even when
+      // two requests spend it at once.
+      const spent = await c.env.DB.prepare(
+        `UPDATE users SET recovery_codes = ?, totp_failures = 0,
+                totp_locked_until = NULL
+          WHERE id = ? AND recovery_codes = ?`,
+      )
+        .bind(JSON.stringify(hashedCodes), user.id, user.recovery_codes)
+        .run();
+      if (spent.meta.changes === 1) {
+        return {status: 'ok', usedRecoveryCode: true};
       }
-    } catch {
-      // Fall through to record failure.
     }
   }
-
-  const lockUntil = now + TOTP_LOCKOUT_MS;
-  await c.env.DB.prepare(
-    `UPDATE users
-     SET totp_failures = CASE WHEN totp_failures + 1 >= ?1 THEN 0 ELSE totp_failures + 1 END,
-         totp_locked_until = CASE WHEN totp_failures + 1 >= ?1 THEN ?2 ELSE NULL END
-     WHERE id = ?3`,
-  )
-    .bind(TOTP_MAX_FAILURES, lockUntil, user.id)
-    .run();
-
   return {status: 'invalid'};
 }
 

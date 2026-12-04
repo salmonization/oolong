@@ -2,7 +2,10 @@ import bcrypt from 'bcryptjs';
 import {env, SELF} from 'cloudflare:test';
 import {generate, generateSecret} from 'otplib';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
+import type {Context} from 'hono';
+import {verifyUserTwoFactor} from '../src/auth';
 import {sha256} from '../src/crypto';
+import type {AppEnv, UserRow} from '../src/types';
 
 const ORIGIN = 'https://dash.example.com';
 
@@ -495,7 +498,7 @@ describe('auth flows and chatroom migration compatibility', () => {
     }
   });
 
-  it('locks 2FA for 15 minutes after 5 consecutive failures across login/2fa and reset, and writes D1 minimally (§6.4)', async () => {
+  it('locks 2FA for 15 minutes after 5 consecutive failures across login/2fa and reset, with one write per attempt (§6.4)', async () => {
     const {default: app} = await import('../src/index');
     const userId = 'u_lock1';
     const plainSecret = generateSecret();
@@ -572,13 +575,13 @@ describe('auth flows and chatroom migration compatibility', () => {
       return {res, userUpdates};
     };
 
-    // Steady-state valid TOTP login: 0 writes to users table
+    // A valid code: one write to reserve the attempt, one to clear it
     const cleanOk = await runCountingUserWrites('/api/auth/login/2fa', {
       ticket,
       code: await validTotp(),
     });
     expect(cleanOk.res.status).toBe(200);
-    expect(cleanOk.userUpdates).toBe(0);
+    expect(cleanOk.userUpdates).toBe(2);
 
     // 2 failures then a valid TOTP resets totp_failures to 0
     for (let i = 0; i < 2; i++) {
@@ -601,15 +604,7 @@ describe('auth flows and chatroom migration compatibility', () => {
       code: await validTotp(),
     });
     expect(resetOk.res.status).toBe(200);
-    expect(resetOk.userUpdates).toBe(1);
-
-    // Next valid TOTP login writes 0 times again
-    const cleanAgain = await runCountingUserWrites('/api/auth/login/2fa', {
-      ticket,
-      code: await validTotp(),
-    });
-    expect(cleanAgain.res.status).toBe(200);
-    expect(cleanAgain.userUpdates).toBe(0);
+    expect(resetOk.userUpdates).toBe(2);
 
     // 3 failures on login/2fa + 2 failures on password reset = 5 -> locked for 15m
     const beforeLock = Date.now();
@@ -634,20 +629,27 @@ describe('auth flows and chatroom migration compatibility', () => {
     )
       .bind(userId)
       .first<{totp_failures: number; totp_locked_until: number | null}>();
-    expect(lockedRow?.totp_failures).toBe(0);
+    expect(lockedRow?.totp_failures).toBe(5);
     expect(lockedRow?.totp_locked_until).not.toBeNull();
     expect(lockedRow!.totp_locked_until!).toBeGreaterThanOrEqual(
       beforeLock + 15 * 60 * 1000,
     );
 
-    // During lockout: valid TOTP rejected with 429 and 0 user writes
+    // During lockout: valid TOTP rejected with 429; the reservation
+    // matches no row, so nothing changes
     const lockedTotp = await runCountingUserWrites('/api/auth/login/2fa', {
       ticket,
       code: await validTotp(),
     });
     expect(lockedTotp.res.status).toBe(429);
     expect(lockedTotp.res.headers.get('Retry-After')).toBeTruthy();
-    expect(lockedTotp.userUpdates).toBe(0);
+    expect(lockedTotp.userUpdates).toBe(1);
+    const stillLocked = await env.DB.prepare(
+      'SELECT totp_failures, totp_locked_until FROM users WHERE id = ?',
+    )
+      .bind(userId)
+      .first();
+    expect(stillLocked).toEqual(lockedRow);
 
     // During lockout: valid recovery code rejected with 429 and NOT consumed
     const lockedRec = await apiJson('/api/auth/login/2fa', 'POST', {
@@ -680,7 +682,7 @@ describe('auth flows and chatroom migration compatibility', () => {
       code: await validTotp(),
     });
     expect(afterExpiry.res.status).toBe(200);
-    expect(afterExpiry.userUpdates).toBe(1);
+    expect(afterExpiry.userUpdates).toBe(2);
 
     const clearedRow = await env.DB.prepare(
       'SELECT totp_failures, totp_locked_until FROM users WHERE id = ?',
@@ -688,6 +690,71 @@ describe('auth flows and chatroom migration compatibility', () => {
       .bind(userId)
       .first<{totp_failures: number; totp_locked_until: number | null}>();
     expect(clearedRow).toEqual({totp_failures: 0, totp_locked_until: null});
+  });
+
+  async function twoFactorUser(id: string, recoveryCode: string) {
+    const secret = generateSecret();
+    await env.DB.prepare(
+      `INSERT INTO users
+         (id, username, email, email_verified, password_hash, role, totp_secret, totp_enabled, recovery_codes, disabled, created_at)
+       VALUES (?, ?, ?, 1, ?, 'user', ?, 1, ?, 0, ?)`,
+    )
+      .bind(
+        id,
+        id,
+        `${id}@example.com`,
+        await bcrypt.hash('password123', 10),
+        await chatroomEncrypt(secret, env.ENCRYPTION_KEY),
+        JSON.stringify([await sha256(recoveryCode + id + secret)]),
+        Date.now(),
+      )
+      .run();
+    const login = await apiJson('/api/auth/login', 'POST', {
+      identifier: id,
+      password: 'password123',
+    });
+    const {ticket} = (await login.json()) as {ticket: string};
+    const totp = () =>
+      generate({secret, algorithm: 'sha1', digits: 6, period: 30});
+    return {ticket, totp};
+  }
+
+  it('refuses a code once locked, even to a request that read the user before the lock (§6.4)', async () => {
+    const {totp} = await twoFactorUser('u_burst', 'abcde-12345');
+    // Concurrent requests all read the row before any of them locked it.
+    const stale = await env.DB.prepare('SELECT * FROM users WHERE id = ?')
+      .bind('u_burst')
+      .first<UserRow>();
+    const c = {env} as unknown as Context<AppEnv>;
+    const results = [];
+    for (let i = 0; i < 8; i++) {
+      results.push((await verifyUserTwoFactor(c, stale!, '000000')).status);
+    }
+    expect(results).toEqual([
+      ...Array(5).fill('invalid'),
+      ...Array(3).fill('locked'),
+    ]);
+    expect((await verifyUserTwoFactor(c, stale!, await totp())).status).toBe(
+      'locked',
+    );
+  });
+
+  it('clears the 2FA failure count after a recovery code', async () => {
+    const {ticket} = await twoFactorUser('u_recover', 'abcde-12345');
+    for (let i = 0; i < 3; i++) {
+      await apiJson('/api/auth/login/2fa', 'POST', {ticket, code: '000000'});
+    }
+    const res = await apiJson('/api/auth/login/2fa', 'POST', {
+      ticket,
+      code: 'abcde-12345',
+    });
+    expect(res.status).toBe(200);
+    const row = await env.DB.prepare(
+      'SELECT totp_failures, totp_locked_until FROM users WHERE id = ?',
+    )
+      .bind('u_recover')
+      .first();
+    expect(row).toEqual({totp_failures: 0, totp_locked_until: null});
   });
 
   it('rejects requests with an expired session and removes it', async () => {
