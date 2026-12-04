@@ -2,6 +2,7 @@ import {Hono} from 'hono';
 import agent from './agent';
 import auth from './auth';
 import me from './me';
+import {rules, template} from './mihomo';
 import {csrfMiddleware, securityHeadersMiddleware} from './middleware';
 import admin from './admin';
 import sub from './sub';
@@ -18,7 +19,9 @@ app.use('/api/*', csrfMiddleware);
 // Mount component routes
 app.route('/', auth);
 app.route('/api/me', me);
+app.route('/api/admin/template', template);
 app.route('/api/admin', admin);
+app.route('/api/mod/rules', rules);
 app.route('/api/agent/v1', agent);
 app.route('/sub', sub);
 

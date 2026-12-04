@@ -107,8 +107,20 @@ All write operations record an entry in `audit_log` atomically in the same D1 ba
 | `GET /api/admin/settings`               | —                                                                                                                                | `{ settings: { signup_mode, default_quota_bytes, notice, show_ranking, sync_interval } }`                                                                                                                      |
 | `PUT /api/admin/settings`               | Partial `{ signup_mode, default_quota_bytes, notice, show_ranking, sync_interval }`                                              | `200 { ok: true, settings }`                                                                                                                                                                                   |
 | `GET /api/admin/audit`                  | —                                                                                                                                | `{ entries: [{ id, actor_id, actor_username, action, target, detail, created_at }] }` (latest 200)                                                                                                             |
+| `GET /api/admin/template`               | —                                                                                                                                | `200 { template, is_default }`                                                                                                                                                                                 |
+| `PUT /api/admin/template`               | `{ template }`: one line each holding only `{{proxies}}` and `{{rules}}`, at most 64 KiB                                         | `200 { ok: true }`; audited with the full text before and after                                                                                                                                                |
+| `DELETE /api/admin/template`            | —                                                                                                                                | `200 { ok: true }`; back to `templates/mihomo.yaml`                                                                                                                                                            |
+| `POST /api/admin/template/preview`      | `{ template }`                                                                                                                   | `200 { yaml }`: your own subscription, nothing saved                                                                                                                                                           |
 
-### Hot-Path Stubs (T2b)
+### Mod (`/api/mod`, requires `role = 'mod'` or `'admin'` + `totp_enabled = true`)
 
-- `POST /api/agent/v1/sync` (`src/agent.ts`): mounted at `/api/agent/v1`, currently returns `501`.
-- `GET /sub/:token[/mihomo|uri|shadowrocket]` (`src/sub.ts`): mounted at `/sub`, currently returns `501`.
+| Endpoint                      | Body                                                                         | Response                                                        |
+| ----------------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `GET /api/mod/rules`          | —                                                                            | `200 { rules }`                                                 |
+| `PUT /api/mod/rules`          | `{ rules }`: one `TYPE,value,target` per line, at most 2000 rules and 64 KiB | `200 { ok: true }`; audited with the full text before and after |
+| `POST /api/mod/rules/preview` | `{ rules }`                                                                  | `200 { yaml }`: your own subscription, nothing saved            |
+
+### Agent and subscriptions
+
+- `POST /api/agent/v1/sync` (`src/agent.ts`): DESIGN.md §5.
+- `GET /sub/:token[/mihomo|uri|shadowrocket]` (`src/sub.ts`): DESIGN.md §6.5.

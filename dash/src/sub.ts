@@ -181,6 +181,44 @@ export function parseRules(raw: string | null | undefined): string[] {
     .filter(l => l !== '');
 }
 
+export interface SubscriptionParts {
+  nodes: SubNode[];
+  /** The stored template, or the bundled default when none is stored. */
+  template: string;
+  isDefaultTemplate: boolean;
+  rules: string[];
+}
+
+// What a subscription is made of, for a user of the given role. The
+// template and rules editors preview with this too.
+export async function loadSubscription(
+  db: D1Database,
+  role: string,
+): Promise<SubscriptionParts> {
+  const statuses = role === 'admin' ? "('on', 'test')" : "('on')";
+  const [nodes, settings] = await db.batch([
+    db.prepare(
+      `SELECT * FROM nodes WHERE status IN ${statuses} ORDER BY sort, id`,
+    ),
+    db.prepare(
+      "SELECT key, value FROM settings WHERE key IN ('mihomo_template', 'mihomo_rules')",
+    ),
+  ]);
+  const kv = new Map(
+    (settings.results as {key: string; value: string}[]).map(r => [
+      r.key,
+      r.value,
+    ]),
+  );
+  const stored = kv.get('mihomo_template');
+  return {
+    nodes: subNodes(nodes.results as NodeRow[]),
+    template: stored ?? DEFAULT_TEMPLATE,
+    isDefaultTemplate: stored === undefined,
+    rules: parseRules(kv.get('mihomo_rules')),
+  };
+}
+
 type Format = 'mihomo' | 'uri';
 
 async function serve(c: Context<AppEnv>, format: Format) {
@@ -206,22 +244,7 @@ async function serve(c: Context<AppEnv>, format: Format) {
     return c.text('Not Found', 404);
   }
 
-  const statuses = user.role === 'admin' ? "('on', 'test')" : "('on')";
-  const [nodes, settings] = await db.batch([
-    db.prepare(
-      `SELECT * FROM nodes WHERE status IN ${statuses} ORDER BY sort, id`,
-    ),
-    db.prepare(
-      "SELECT key, value FROM settings WHERE key IN ('mihomo_template', 'mihomo_rules')",
-    ),
-  ]);
-  const kv = new Map(
-    (settings.results as {key: string; value: string}[]).map(r => [
-      r.key,
-      r.value,
-    ]),
-  );
-  const list = subNodes(nodes.results as NodeRow[]);
+  const {nodes: list, template, rules} = await loadSubscription(db, user.role);
   const site = c.env.SITE_NAME ?? 'oolong';
 
   const quota = computeUserQuota(user);
@@ -236,12 +259,7 @@ async function serve(c: Context<AppEnv>, format: Format) {
   };
 
   if (format === 'mihomo') {
-    const body = renderMihomo(
-      kv.get('mihomo_template') ?? DEFAULT_TEMPLATE,
-      list,
-      user.uuid,
-      parseRules(kv.get('mihomo_rules')),
-    );
+    const body = renderMihomo(template, list, user.uuid, rules);
     return c.body(body, 200, headers);
   }
   // REMARKS names the subscription in Shadowrocket.
