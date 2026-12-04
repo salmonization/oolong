@@ -588,7 +588,13 @@ SQLite 计算 SET 中的各个表达式时看到的都是旧值，所以 CASE �
 - 响应头：`Subscription-Userinfo: upload=..; download=..; total=..; expire=0`（不限流量时 `total=0`）、`Profile-Update-Interval: 12`、`Content-Disposition`（文件名取 `SITE_NAME`）。
 
 **mihomo 模板**：分流规则、代理组和 DNS 配置从 chatroom `proxy.ts` 的硬编码字符串移到 `dash/templates/mihomo.yaml`，在构建时打包进 Worker。
-模板中用一个占位符表示节点列表。部署者修改这个文件即可定制自己的规则。
+模板中用一个占位符表示节点列表。这个文件是默认模板。
+
+operator 可以在网页上修改模板（`/op/template`），不用重新部署：
+- 修改后的模板存在 `settings` 表的 `mihomo_template` 中；没有这一项时用打包的默认模板。"恢复默认"就是删除这一项。
+- 保存时只检查模板中恰好有一个节点列表占位符，并限制在 64 KiB 以内。Worker 中没有 YAML 解析器，所以 YAML 本身写错了不会被拦下：页面上提供"用我的订阅预览"，保存前先看一眼生成的结果。
+- 每次保存和恢复默认都写入 `audit_log`，记录修改前的全文，写错了可以从审计日志里找回上一版。
+- 模板只影响 mihomo YAML，URI 列表没有规则。
 节点 label 用 `JSON.stringify` 输出（JSON 字符串同时也是合法的 YAML 双引号字符串），防止有人通过 label 注入 YAML。
 
 **每个节点的输出**
@@ -618,6 +624,7 @@ SQLite 计算 SET 中的各个表达式时看到的都是旧值，所以 CASE �
 - **`/op/users`**：在 chatroom 管理表格的基础上扩展，包括用户名、邮箱、角色、是否开启 2FA、配额（以 GB 输入）、已用流量、封禁开关、禁用账号、重置订阅 token、代用户激活。
 - **`/op/invites`**：创建、撤销、查看邀请码。
 - **`/op/settings`**：§6.1 中第三层的所有设置项。
+- **`/op/template`**：编辑 mihomo 模板（§6.5），带预览和恢复默认。
 - **`/op/audit`**：最近 200 条操作记录。
 
 operator 的每一次写操作，都在同一个 D1 batch 里写入 `audit_log`。修改节点配置时同时把 `revision` 加 1。
@@ -640,6 +647,7 @@ operator 的每一次写操作，都在同一个 D1 batch 里写入 `audit_log`�
 | `GET/POST/DELETE /api/op/agents`；`POST /api/op/agents/:id/rotate` | operator + 2FA | 服务器管理 |
 | `GET/POST/PATCH/DELETE /api/op/nodes[/:id]` | operator + 2FA | 节点管理 |
 | `GET/PUT /api/op/settings`；`GET /api/op/audit` | operator + 2FA | 设置、审计日志 |
+| `GET/PUT/DELETE /api/op/template`；`POST /api/op/template/preview` | operator + 2FA | mihomo 模板（§6.5）。GET 返回当前模板和它是不是默认的；DELETE 恢复默认；preview 用请求中的模板和 operator 自己的订阅生成 YAML，不保存 |
 | `POST /api/agent/v1/sync` | agent token | §5 |
 
 ### 6.9 安全
@@ -1049,4 +1057,5 @@ sync 和订阅的行为另由 `bench/` 的一致性测试从外部检验（`benc
 
 | 精简（2026-12-04） | 只是自用：T2b 只写一份，不做双实现和 staging 压测；不做 chatroom 重定向；去掉 WORKFLOW.md 和 ISSUES.md，小的细节由写代码的人决定并写进提交信息 |
 | sync 和订阅的细节（2026-12-04） | 认领的节点用 443 和默认设置；`min_agent_version` 存在 `settings` 中；不限流量时 `total=0`（§5、§6.5） |
+| 在网页上改 mihomo 模板（2026-12-04） | 存在 `settings` 中，覆盖打包的默认模板（§6.5） |
 | dash 的细节（2026-12-04） | 默认配额 50 GiB；`GET /api/config`；CSP 的具体内容；关闭 2FA 需要密码加 TOTP 码或恢复码；`@cloudflare/vitest-pool-workers` 换成改名后的 `@cloudflare/vitest-plugin`（§6.1、§6.4、§6.8、§6.9） |

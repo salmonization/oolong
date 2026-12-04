@@ -17,9 +17,10 @@ oolong 只是自用：把 chatroom 的代理功能拆成独立的站点。2026-1
    3. `@cloudflare/vitest-pool-workers` 换成 `@cloudflare/vitest-plugin`，单独一个 `chore:` 提交。
 2. **sync 和订阅**（分支 `sync`，`dash/src/agent.ts`、`dash/src/sub.ts`、`dash/templates/`）
    - 按 §5、§4.4、§6.3、§6.5 实现。订阅的规则参考 chatroom 的 `routes/proxy.ts`。
+   - 包括 mihomo 模板的 API（§6.5、§6.8）：`settings` 中的模板覆盖默认模板；加测试：改模板后订阅随之变化，恢复默认后变回来，没有占位符的模板被拒绝。
    - 完成标准：`bench/` 全部通过（设置 `MIHOMO_BIN`）；`tsc --noEmit`、`gts lint` 通过；每次 sync 的 D1 写入是 1 + 2k + 节点数（§6.10），在提交信息中说明是怎么数的。
 3. **网页**（`dash/public/`）
-   - 账号页面、用户的 `/proxy` 页面（§6.6）、operator 页面（§6.7）。外观沿用 chatroom。
+   - 账号页面、用户的 `/proxy` 页面（§6.6）、operator 页面（§6.7），包括编辑 mihomo 模板的页面。外观沿用 chatroom。
    - 开工前和 maintainer 确认页面范围，能省的页面就省。
    - 数据只用 `textContent` 或转义后插入；没有内联脚本（§6.9）。浏览器控制台中没有 CSP 报错。
 4. **迁移**（`dash/scripts/`，只在本机做）
