@@ -1039,7 +1039,7 @@ oolong/
 - 有真实二进制时：经 VLESS 和 TUIC 访问 `127.0.0.1` 和 `localhost` 上的服务都被拦截。
 - 需要真实二进制或公网的测试，只在设置了对应的环境变量时运行，不从 PATH 中查找二进制。
 
-**dash**：建议使用 vitest 和 `@cloudflare/vitest-pool-workers`，配合本地 D1。
+**dash**：vitest 和 `@cloudflare/vitest-plugin`，配合本地 D1。
 
 - 同一个 seq 发送两次，只记账一次；较小的 seq 返回 409。
 - 跨月：12 月的用量不会计入 1 月。
@@ -1063,7 +1063,7 @@ sync 和订阅的行为另由 `bench/` 的一致性测试从外部检验（`benc
 | Cloudflare 套餐 | 先用免费版（§6.10） |
 | 同步方式 | 每 300 秒自动同步一次（§4.3） |
 | 每日用量 | 保留，只按用户和日期记录，不区分节点；节点只保留本月总流量 |
-| 依赖清单（2026-12-02） | PLAN.md "开工前的决定"中的清单，包括 dash 新增的 `gts`、`vitest` 和 `@cloudflare/vitest-pool-workers` |
+| 依赖清单（2026-12-02） | agent：`gopkg.in/yaml.v3`、`google.golang.org/grpc`。dash 运行时：`hono`、`bcryptjs`、`otplib`、`qrcode`。dash 开发：`typescript`、`wrangler`、`@cloudflare/workers-types`、`gts`、`vitest`、`@cloudflare/vitest-plugin`。清单以外的依赖要先问 maintainer |
 | agent 启动（2026-12-02） | 先用 `last-sync.json` 运行，再做第一次 sync（§4.3） |
 | 2FA 尝试次数（2026-12-02） | 先占用一次尝试再校验，5 次之后锁定 15 分钟；每次尝试写一次 D1（§6.4） |
 
