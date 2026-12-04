@@ -15,12 +15,16 @@ oolong 只是自用：把 chatroom 的代理功能拆成独立的站点。2026-1
    1. 2FA 先占用一次尝试、再校验，并补测试：并发提交错误的码之后锁仍然有效；用恢复码成功后计数清零（§6.4）。这一条就是已经下发的 T2a.2。
    2. 关闭 2FA 需要密码加 TOTP 码或恢复码（§6.4）。
    3. `@cloudflare/vitest-pool-workers` 换成 `@cloudflare/vitest-plugin`，单独一个 `chore:` 提交。
+   4. operator 改名为 admin，新增 mod 角色（§2、§6.4）。dash 还没部署过，直接改 `0001_init.sql`；`/api/op/*` 改为 `/api/admin/*`；admin 可以在用户管理中设置和撤销 mod。`bench/seed.sql` 和 bench 的测试在同一个提交里跟着改。
 2. **sync 和订阅**（分支 `sync`，`dash/src/agent.ts`、`dash/src/sub.ts`、`dash/templates/`）
    - 按 §5、§4.4、§6.3、§6.5 实现。订阅的规则参考 chatroom 的 `routes/proxy.ts`。
-   - 包括 mihomo 模板的 API（§6.5、§6.8）：`settings` 中的模板覆盖默认模板；加测试：改模板后订阅随之变化，恢复默认后变回来，没有占位符的模板被拒绝。
+   - 包括 mihomo 模板和分流规则的 API（§6.5、§6.8）。加测试：
+     - 改模板后订阅随之变化，恢复默认后变回来；缺少占位符的模板被拒绝。
+     - mod 能改规则，不能改模板；规则中带换行、冒号或 YAML 结构时，输出仍是一行字符串。
+     - 每次修改都写入审计日志。
    - 完成标准：`bench/` 全部通过（设置 `MIHOMO_BIN`）；`tsc --noEmit`、`gts lint` 通过；每次 sync 的 D1 写入是 1 + 2k + 节点数（§6.10），在提交信息中说明是怎么数的。
 3. **网页**（`dash/public/`）
-   - 账号页面、用户的 `/proxy` 页面（§6.6）、operator 页面（§6.7），包括编辑 mihomo 模板的页面。外观沿用 chatroom。
+   - 账号页面、用户的 `/proxy` 页面（§6.6）、operator 页面（§6.7），包括编辑 mihomo 模板和分流规则的页面。外观沿用 chatroom。
    - 开工前和 maintainer 确认页面范围，能省的页面就省。
    - 数据只用 `textContent` 或转义后插入；没有内联脚本（§6.9）。浏览器控制台中没有 CSP 报错。
 4. **迁移**（`dash/scripts/`，只在本机做）
@@ -34,4 +38,4 @@ oolong 只是自用：把 chatroom 的代理功能拆成独立的站点。2026-1
 ## 当前
 
 - dash 小修第 1 项（T2a.2）已下发。
-- 下一步：sync 和订阅。
+- 下一步：dash 小修第 4 项（改名和 mod），然后 sync 和订阅。

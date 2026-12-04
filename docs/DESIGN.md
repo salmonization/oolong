@@ -17,7 +17,7 @@ dash 是唯一的数据源：用户、配额、节点设置都存放在 D1 中�
 - 每台 VPS 运行一个 `oolong` 进程，同时托管两个节点：VLESS+REALITY（xray）和 TUIC（sing-box）。
 - 按用户统计流量，超出配额自动阻断，下个计费周期自动恢复。
 - 面向用户：注册、登录、2FA、邮箱验证（Resend），复制订阅链接，查看用量。
-- 面向 operator：在网页上修改 SNI、端口、节点显示名，启停节点；管理用户配额和邀请码。
+- 面向 admin：在网页上修改 SNI、端口、节点显示名，启停节点；管理用户配额和邀请码。
 - 能与 VPS 上已有的 HTTPS 站点共存（§7）。
 - 可复用：其他人 fork 后部署 Worker，再在 VPS 上运行安装脚本即可使用。代码中不硬编码任何域名或品牌。
 - 从 chatroom 迁移用户、UUID 和订阅 token，现有客户端不需要重新导入（§8）。
@@ -38,9 +38,10 @@ dash 是唯一的数据源：用户、配额、节点设置都存放在 D1 中�
 | agent | VPS 上的 `oolong` 进程。一台 VPS 一个 agent，一个 agent token |
 | node | 订阅中的一个代理条目，对应一个 inbound。id 形如 `us-oregon-stable`。一个 agent 最多两个 node：一个 vless，一个 tuic |
 | dash | Cloudflare Worker + D1 + 静态页面 |
-| operator | dash 中 `role = 'operator'` 的账号（对应 chatroom 的 admin） |
+| admin | dash 中 `role = 'admin'` 的账号，管理一切（对应 chatroom 的 admin） |
+| mod | dash 中 `role = 'mod'` 的账号，只能修改分流规则（§6.5），由 admin 指定 |
 | period | 计费周期，UTC 自然月，例如 `2026-12` |
-| revision | 节点配置版本号。operator 每次修改节点设置时加 1，agent 应用后回报 |
+| revision | 节点配置版本号。admin 每次修改节点设置时加 1，agent 应用后回报 |
 
 ## 3. 总体架构
 
@@ -52,7 +53,7 @@ flowchart LR
     W --- DB
   end
   W -- 验证邮件 --> R[Resend]
-  B[浏览器<br/>user / operator] -- HTTPS --> W
+  B[浏览器<br/>user / admin] -- HTTPS --> W
   C[代理客户端<br/>mihomo / Shadowrocket] -- 拉订阅 --> W
   subgraph VPS[每台 VPS]
     A[oolong]
@@ -145,7 +146,7 @@ agent 按两种节奏工作：
 - **本地，每 60 秒**：读取 stats，累加到 `pending`，在本地执行配额（§4.4）。这一步不访问网络。
 - **与 dash 同步，每 `interval` 秒（默认 300 秒）**：在同一个请求里上报用量、拉取配置。
 
-同步必须是自动的。新用户激活、月初解除超额、operator 封禁用户，都是通过同步下发到 VPS 的。拉取配置在 D1 中只读不写，几乎不占免费额度（§6.10）。
+同步必须是自动的。新用户激活、月初解除超额、admin 封禁用户，都是通过同步下发到 VPS 的。拉取配置在 D1 中只读不写，几乎不占免费额度（§6.10）。
 
 dash 不可达时，agent 保留在途批次，下一轮重发；同时继续使用上次的配置运行，并在本地执行配额。
 
@@ -197,7 +198,7 @@ agent 计算 `remaining - (inflight + pending 中该用户的用量)`，结果 `
 
 ### 4.5 安全地应用配置
 
-operator 可以远程修改配置，所以一份错误的配置不能让节点挂掉：
+admin 可以远程修改配置，所以一份错误的配置不能让节点挂掉：
 
 1. 渲染到 `xray.new.json`，与当前文件逐字节比较，相同就什么都不做。xray 按扩展名判断配置格式，不接受 `xray.json.new` 这样的文件名。
 2. 运行 `xray run -test -c xray.new.json` 或 `sing-box check -c ...`。失败就丢弃新文件，上报错误，继续使用旧配置。
@@ -241,7 +242,7 @@ P5 计划改进：xray 新增用户时改用 HandlerService 在线添加，不�
 
 - 迁移时可以在首次启动前放入旧的私钥和证书，这样连手工配置的 legacy 客户端也不用改。
 - 轮换：删除文件后重启 oolong。dash 收到新公钥后订阅内容自动更新，客户端刷新订阅即可。
-- short id 不是秘密（它会写进订阅），由 dash 生成，operator 可以在网页上重新生成。
+- short id 不是秘密（它会写进订阅），由 dash 生成，admin 可以在网页上重新生成。
 
 ### 4.8 文件布局
 
@@ -345,15 +346,15 @@ token 放在 `oolong.yaml` 中（0600），或者通过 `EnvironmentFile=` 提�
 ```
 
 - `port` 是客户端连接的端口，会写进订阅。`listen` 是 agent 实际绑定的地址，为 `null` 时 xray 取 `0.0.0.0:<port>`，sing-box 取 `[::]:<port>`（§4.6）。只有方案 C（§7）中两者才不同。
-- 节点 `status` 为 `off` 时 agent 停掉对应的 inbound；为 `test` 时 agent 正常运行它，但只有 operator 的订阅里会出现这个节点，方便上线前自测。
+- 节点 `status` 为 `off` 时 agent 停掉对应的 inbound；为 `test` 时 agent 正常运行它，但只有 admin 的订阅里会出现这个节点，方便上线前自测。
 - 节点缺少必填字段时（vless 缺 `server_names`/`dest`，tuic 缺 `server_name`），dash 不允许把它设为 `test` 或 `on`。
 
 **dash 的处理顺序**
 
 1. 用 `sha256(token)` 查找 agent，找不到返回 401。
-2. **认领节点**：请求中的节点 id 不存在时，创建它（`status = 'off'`，归属这个 agent，label 等于 id，`port` 为 443，协议设置取默认值，与 operator 新建节点时相同）。operator 启用之前会在网页上修改。operator 也可以预先在网页上创建同名节点，agent 首次 sync 时会认领。节点已属于另一个 agent 时，不下发这个节点，也不记录它的状态，并在响应的 `errors`（字符串数组，写明节点 id）中报错，防止被冒领。
+2. **认领节点**：请求中的节点 id 不存在时，创建它（`status = 'off'`，归属这个 agent，label 等于 id，`port` 为 443，协议设置取默认值，与 admin 新建节点时相同）。admin 启用之前会在网页上修改。admin 也可以预先在网页上创建同名节点，agent 首次 sync 时会认领。节点已属于另一个 agent 时，不下发这个节点，也不记录它的状态，并在响应的 `errors`（字符串数组，写明节点 id）中报错，防止被冒领。
 3. **记账**（有 batch 时）：一个 D1 batch，依次执行：更新 `agents.last_seq`；累加 `proxy_users`；按用户和日期 upsert `usage_daily`（同一用户在不同节点上的用量合并为一行）；累加 `nodes` 的本月流量。如果触发器报 `stale_seq`，按 §4.4 的表格处理。
-4. **记录状态**：`last_seen_at`、各组件版本、`last_ip`（取 `CF-Connecting-IP`）；每个节点的 `public_key`、`cert_sha256`、`applied_revision`、`error`。除 `last_seen_at` 外，这些字段只在变化时才写。节点的 `address` 为空时，用 `CF-Connecting-IP` 填充。注意：如果 VPS 优先走 IPv6 出站，这里会填入 IPv6 地址，operator 需要确认一下。
+4. **记录状态**：`last_seen_at`、各组件版本、`last_ip`（取 `CF-Connecting-IP`）；每个节点的 `public_key`、`cert_sha256`、`applied_revision`、`error`。除 `last_seen_at` 外，这些字段只在变化时才写。节点的 `address` 为空时，用 `CF-Connecting-IP` 填充。注意：如果 VPS 优先走 IPv6 出站，这里会填入 IPv6 地址，admin 需要确认一下。
 5. **返回**：这个 agent 名下的所有节点（包括 `off` 的），以及允许使用代理的用户列表。
 
 **允许的用户** = 已激活代理，且账号未禁用，且未被手动封禁，且本期未超额。所有节点共用这一份列表。
@@ -380,7 +381,7 @@ token 放在 `oolong.yaml` 中（0600），或者通过 `EnvironmentFile=` 提�
 |---|---|---|
 | `wrangler.toml` 的 `[vars]` | `SITE_NAME`、`MAIL_FROM`、`SOURCE_URL`（页脚源码链接，§9.3）、`TURNSTILE_SITE_KEY`（可选） | 部署时设置 |
 | secrets | `ENCRYPTION_KEY`（加密 TOTP 密钥）、`RESEND_API_KEY`、`TURNSTILE_SECRET_KEY`（可选） | `wrangler secret put` |
-| D1 `settings` 表 | `signup_mode`、`default_quota_bytes`（默认 50 GiB）、`notice`、`show_ranking`、`sync_interval`（默认 300）、`min_agent_version`（默认不检查，§5） | operator 在网页上修改 |
+| D1 `settings` 表 | `signup_mode`、`default_quota_bytes`（默认 50 GiB）、`notice`、`show_ranking`、`sync_interval`（默认 300）、`min_agent_version`（默认不检查，§5） | admin 在网页上修改 |
 
 ### 6.2 数据模型
 
@@ -391,7 +392,7 @@ CREATE TABLE users (
   email          TEXT UNIQUE COLLATE NOCASE,
   email_verified INTEGER NOT NULL DEFAULT 0,
   password_hash  TEXT,               -- bcrypt; NULL = cannot log in
-  role           TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'operator')),
+  role           TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'mod', 'admin')),
   totp_secret    TEXT,               -- AES-GCM(ENCRYPTION_KEY), chatroom format
   totp_enabled   INTEGER NOT NULL DEFAULT 0,
   recovery_codes TEXT,               -- JSON array of sha256(code + id + secret)
@@ -475,7 +476,7 @@ CREATE TABLE nodes (
   applied_revision INTEGER,
   last_error       TEXT,
   -- Monthly node totals, rolled over like proxy_users (§6.3). VPS
-  -- providers meter traffic per server, so operators need this even
+  -- providers meter traffic per server, so admins need this even
   -- though usage_daily is per user only.
   period           TEXT,
   up_bytes         INTEGER NOT NULL DEFAULT 0,
@@ -558,7 +559,7 @@ SQLite 计算 SET 中的各个表达式时看到的都是旧值，所以 CASE �
   - 必须先占用、再校验。先校验、后记录时，并发的请求都读到"未锁定"，一批并发请求有多少个，就能试多少次（2026-12-02 审查发现）。
   - 不限制次数的话，一张 5 分钟有效的票据可以无限次尝试，拿到密码的人能在几分钟内暴力猜出 6 位码。
 - **关闭 2FA**：需要当前密码，加上 TOTP 码或恢复码。只凭会话和密码不能关掉 2FA。
-- **operator 必须开启 2FA** 才能访问 `/api/op/*`，否则返回 403 并提示开启。operator 可以修改所有节点的配置，所以这一条不能省。
+- **admin 和 mod 必须开启 2FA** 才能访问 `/api/admin/*` 和 `/api/mod/*`，否则返回 403 并提示开启。admin 可以修改所有节点的配置，mod 的规则影响所有用户，所以这一条不能省。
 - **其他**：修改密码、修改邮箱、忘记密码都移植自 chatroom。配置了 `TURNSTILE_SECRET_KEY` 时，注册、登录、找回密码都要过 Turnstile。
 - **密码哈希**：bcrypt，cost 10，与迁移过来的哈希兼容。bcrypt 是整个 dash 中唯一耗 CPU 的操作，所以必须先通过 Turnstile 校验，再计算 bcrypt（chatroom 已经是这个顺序）。见 §6.10。
 
@@ -582,7 +583,7 @@ SQLite 计算 SET 中的各个表达式时看到的都是旧值，所以 CASE �
 | `/sub/{token}/uri` | base64 编码的 URI 列表（Shadowrocket、v2rayN、NekoBox、Hiddify） |
 | `/sub/{token}/shadowrocket` | 与 `/uri` 相同，保留它是为了让迁移过来的旧链接继续可用 |
 
-- 订阅包含 `status = 'on'` 的节点；operator 自己的订阅还包含 `status = 'test'` 的节点。
+- 订阅包含 `status = 'on'` 的节点；admin 自己的订阅还包含 `status = 'test'` 的节点。
 - 缺少 `address`、`public_key` 或 `cert_sha256` 的节点会被跳过。
 - 超额或被封禁的用户仍然能拉到订阅，这样客户端可以显示用量。账号被禁用时返回 404。
 - 响应头：`Subscription-Userinfo: upload=..; download=..; total=..; expire=0`（不限流量时 `total=0`）、`Profile-Update-Interval: 12`、`Content-Disposition`（文件名取 `SITE_NAME`）。
@@ -590,11 +591,15 @@ SQLite 计算 SET 中的各个表达式时看到的都是旧值，所以 CASE �
 **mihomo 模板**：分流规则、代理组和 DNS 配置从 chatroom `proxy.ts` 的硬编码字符串移到 `dash/templates/mihomo.yaml`，在构建时打包进 Worker。
 模板中用一个占位符表示节点列表。这个文件是默认模板。
 
-operator 可以在网页上修改模板（`/op/template`），不用重新部署：
-- 修改后的模板存在 `settings` 表的 `mihomo_template` 中；没有这一项时用打包的默认模板。"恢复默认"就是删除这一项。
-- 保存时只检查模板中恰好有一个节点列表占位符，并限制在 64 KiB 以内。Worker 中没有 YAML 解析器，所以 YAML 本身写错了不会被拦下：页面上提供"用我的订阅预览"，保存前先看一眼生成的结果。
-- 每次保存和恢复默认都写入 `audit_log`，记录修改前的全文，写错了可以从审计日志里找回上一版。
-- 模板只影响 mihomo YAML，URI 列表没有规则。
+模板可以在网页上修改，不用重新部署。模板中有两个占位符：节点列表和分流规则。
+
+- **admin 改整个模板**（`/admin/template`）。修改后的模板存在 `settings` 表的 `mihomo_template` 中；没有这一项时用打包的默认模板。"恢复默认"就是删除这一项。保存时检查两个占位符各恰好出现一次，模板不超过 64 KiB。
+- **mod 和 admin 改分流规则**（`/mod/rules`）。规则存在 `settings` 表的 `mihomo_rules` 中，一行一条，例如 `DOMAIN-SUFFIX,openai.com,PROXY`，插在模板的规则占位符处，排在模板自带的规则之前。
+  - 每行输出为 `- ` 加上 `JSON.stringify(行)`，所以规则写不出别的 YAML 结构。mod 改不了 `proxies`、`proxy-groups`、`dns` 等其他部分，也就加不了新代理，只能把流量分到模板中已有的代理组。
+  - 保存时检查：不超过 2000 行、64 KiB；每行不为空、不含控制字符，至少有两个逗号。规则的类型和目标是否有效，Worker 不检查。
+- Worker 中没有 YAML 解析器，模板或规则写错了不一定会被拦下。两个页面都提供"用我的订阅预览"，保存前先看一眼生成的结果。
+- 每次保存和恢复默认都写入 `audit_log`，记录修改人、时间、修改前后的全文。
+- 模板和规则只影响 mihomo YAML，URI 列表没有规则。
 节点 label 用 `JSON.stringify` 输出（JSON 字符串同时也是合法的 YAML 双引号字符串），防止有人通过 label 注入 YAML。
 
 **每个节点的输出**
@@ -610,24 +615,25 @@ operator 可以在网页上修改模板（`/op/template`），不用重新部署
 - **配额**：进度条（已用 / 配额）、下次重置日期；超额时显示提示。
 - **订阅**：一键复制自动识别格式的链接，同时列出 mihomo 和 URI 两个显式链接；提供 Shadowrocket 导入按钮（`sub://` + base64），以及一个点击后才生成的二维码，方便手机扫码导入；"重置 token"按钮需要二次确认。
 - **用量**：本月每日柱状图（用内联 SVG 绘制，不引入图表库）；最近 12 个月的用量表。
-- **公告**：operator 设置的纯文本，其中的 URL 自动转成链接。用来放客户端下载地址等内容，取代 chatroom 里硬编码的 FlClash 说明。
+- **公告**：admin 设置的纯文本，其中的 URL 自动转成链接。用来放客户端下载地址等内容，取代 chatroom 里硬编码的 FlClash 说明。
 - **排行榜**：只有 `show_ranking` 开启时才显示，默认关闭。它会暴露其他用户的用户名和用量，对一个可复用的系统来说，这应该由部署者决定。
 
 ### 6.7 Operator 页面
 
-- **`/op/servers`**
+- **`/admin/servers`**
   - agent 列表：在线状态（最近一次 sync 距今小于 3 × interval 即为在线）、各组件版本、最近 IP。
   - "添加服务器"：输入名称后生成 token，token 只显示一次，同时给出安装命令。
   - 每个 agent 支持轮换 token 和删除。
   - 每个 agent 下列出它的节点，可以编辑：label、状态（off/test/on）、address、port；vless 的 `server_names`、`dest`、`xver`、short id（可重新生成）、`listen`、`accept_proxy_protocol`；tuic 的 `server_name`、`congestion_control`。
   - 每个节点显示同步状态（已应用 / 等待 agent / 失败及错误原文），以及本月流量。
-- **`/op/users`**：在 chatroom 管理表格的基础上扩展，包括用户名、邮箱、角色、是否开启 2FA、配额（以 GB 输入）、已用流量、封禁开关、禁用账号、重置订阅 token、代用户激活。
-- **`/op/invites`**：创建、撤销、查看邀请码。
-- **`/op/settings`**：§6.1 中第三层的所有设置项。
-- **`/op/template`**：编辑 mihomo 模板（§6.5），带预览和恢复默认。
-- **`/op/audit`**：最近 200 条操作记录。
+- **`/admin/users`**：在 chatroom 管理表格的基础上扩展，包括用户名、邮箱、角色（可以把用户设为 mod 或撤销）、是否开启 2FA、配额（以 GB 输入）、已用流量、封禁开关、禁用账号、重置订阅 token、代用户激活。
+- **`/admin/invites`**：创建、撤销、查看邀请码。
+- **`/admin/settings`**：§6.1 中第三层的所有设置项。
+- **`/admin/template`**：编辑 mihomo 模板（§6.5），带预览和恢复默认。
+- **`/mod/rules`**：编辑分流规则（§6.5），带预览。mod 和 admin 都能用，这是 mod 唯一能进入的管理页面。
+- **`/admin/audit`**：最近 200 条操作记录。
 
-operator 的每一次写操作，都在同一个 D1 batch 里写入 `audit_log`。修改节点配置时同时把 `revision` 加 1。
+admin 的每一次写操作，都在同一个 D1 batch 里写入 `audit_log`。修改节点配置时同时把 `revision` 加 1。
 
 ### 6.8 API 一览
 
@@ -642,12 +648,13 @@ operator 的每一次写操作，都在同一个 D1 batch 里写入 `audit_log`�
 | `POST /api/me/2fa/{setup,enable,disable}`；`GET/DELETE /api/me/sessions` | 会话 | 2FA、会话管理 |
 | `GET /api/me/proxy`；`POST /api/me/proxy/{activate,reset-token}` | 会话 | 代理账号 |
 | `GET /api/me/usage` | 会话 | 每日和每月用量 |
-| `GET/PATCH /api/op/users[/:id]`；`POST /api/op/users/:id/reset-token` | operator + 2FA | 用户管理 |
-| `GET/POST/DELETE /api/op/invites` | operator + 2FA | 邀请码 |
-| `GET/POST/DELETE /api/op/agents`；`POST /api/op/agents/:id/rotate` | operator + 2FA | 服务器管理 |
-| `GET/POST/PATCH/DELETE /api/op/nodes[/:id]` | operator + 2FA | 节点管理 |
-| `GET/PUT /api/op/settings`；`GET /api/op/audit` | operator + 2FA | 设置、审计日志 |
-| `GET/PUT/DELETE /api/op/template`；`POST /api/op/template/preview` | operator + 2FA | mihomo 模板（§6.5）。GET 返回当前模板和它是不是默认的；DELETE 恢复默认；preview 用请求中的模板和 operator 自己的订阅生成 YAML，不保存 |
+| `GET/PATCH /api/admin/users[/:id]`；`POST /api/admin/users/:id/reset-token` | admin + 2FA | 用户管理 |
+| `GET/POST/DELETE /api/admin/invites` | admin + 2FA | 邀请码 |
+| `GET/POST/DELETE /api/admin/agents`；`POST /api/admin/agents/:id/rotate` | admin + 2FA | 服务器管理 |
+| `GET/POST/PATCH/DELETE /api/admin/nodes[/:id]` | admin + 2FA | 节点管理 |
+| `GET/PUT /api/admin/settings`；`GET /api/admin/audit` | admin + 2FA | 设置、审计日志 |
+| `GET/PUT/DELETE /api/admin/template`；`POST /api/admin/template/preview` | admin + 2FA | mihomo 模板（§6.5）。GET 返回当前模板和它是不是默认的；DELETE 恢复默认；preview 用请求中的模板和自己的订阅生成 YAML，不保存 |
+| `GET/PUT /api/mod/rules`；`POST /api/mod/rules/preview` | mod 或 admin + 2FA | 分流规则（§6.5） |
 | `POST /api/agent/v1/sync` | agent token | §5 |
 
 ### 6.9 安全
@@ -873,7 +880,7 @@ vless 改用 tcp/8443 之类的端口，网站完全不动。这是最简单的�
 | `users.username` | `users.username` | 导入前检查是否有只差大小写的重名（NOCASE） |
 | `users.password` | `users.password_hash` | bcrypt 哈希原样复制 |
 | `users.email`、`email_verified` | 同名字段 | |
-| `users.role = 'admin'` | `'operator'` | 迁移后需要开启 2FA 才能使用 operator 页面 |
+| `users.role = 'admin'` | `'admin'` | 迁移后需要开启 2FA 才能使用 admin 页面 |
 | `users.totp_secret`、`recovery_codes` | 同名字段 | 原样复制；**oolong 的 `ENCRYPTION_KEY` 必须与 chatroom 相同** |
 | `users.two_factor_enabled` | `totp_enabled` | |
 | `users.signup_date` | `created_at` | |
@@ -935,13 +942,13 @@ npx wrangler secret put RESEND_API_KEY
 npx wrangler deploy
 ```
 
-注册第一个账号后，把它提升为 operator：
+注册第一个账号后，把它提升为 admin：
 
 ```sh
-npx wrangler d1 execute oolong --remote --command "UPDATE users SET role = 'operator' WHERE username = 'alice'"
+npx wrangler d1 execute oolong --remote --command "UPDATE users SET role = 'admin' WHERE username = 'alice'"
 ```
 
-然后登录并开启 2FA，之后才能使用 operator 页面。
+然后登录并开启 2FA，之后才能使用 admin 页面。
 
 ### 9.2 部署节点
 
@@ -973,7 +980,7 @@ release CI 构建 oolong 时用 `-ldflags "-X main.version=<tag>"` 写入版本�
 - 代码里没有硬编码的域名或品牌。chatroom 中的 `room.caffeine.ink`、`@caffeine`、`Salmon Network Service` 都改为配置项。
 - 分流规则放在 `templates/mihomo.yaml`。
 - 页面上的文字使用 `SITE_NAME` 和 `notice` 设置，默认界面语言为英文。
-- 新部署者的完整流程：部署 dash → 注册并提升 operator → 开启 2FA → 添加服务器 → 在 VPS 上运行 install.sh → 在网页上填写 SNI 并启用节点。
+- 新部署者的完整流程：部署 dash → 注册并提升 admin → 开启 2FA → 添加服务器 → 在 VPS 上运行 install.sh → 在网页上填写 SNI 并启用节点。
 - 许可证：AGPL-3.0，与 chatroom 相同（见仓库根目录的 `LICENSE`）。
   - 按 AGPL 第 13 条，修改过 dash 并对外提供服务的人，必须向用户提供修改后的源码。所以每个页面的页脚都放一个源码链接，地址取自 `SOURCE_URL`，默认指向上游仓库。部署了修改版的人只需要改这个变量。
   - sing-box 作为独立进程运行，oolong 不链接它的代码，所以 oolong 的许可证不受影响。但随 release 分发 sing-box 二进制时，仍须遵守 GPLv3（§9.2）。
@@ -1058,4 +1065,5 @@ sync 和订阅的行为另由 `bench/` 的一致性测试从外部检验（`benc
 | 精简（2026-12-04） | 只是自用：T2b 只写一份，不做双实现和 staging 压测；不做 chatroom 重定向；去掉 WORKFLOW.md 和 ISSUES.md，小的细节由写代码的人决定并写进提交信息 |
 | sync 和订阅的细节（2026-12-04） | 认领的节点用 443 和默认设置；`min_agent_version` 存在 `settings` 中；不限流量时 `total=0`（§5、§6.5） |
 | 在网页上改 mihomo 模板（2026-12-04） | 存在 `settings` 中，覆盖打包的默认模板（§6.5） |
+| 角色（2026-12-04） | operator 改名为 admin；新增 mod，只能修改分流规则，所有修改记入审计日志（§2、§6.5） |
 | dash 的细节（2026-12-04） | 默认配额 50 GiB；`GET /api/config`；CSP 的具体内容；关闭 2FA 需要密码加 TOTP 码或恢复码；`@cloudflare/vitest-pool-workers` 换成改名后的 `@cloudflare/vitest-plugin`（§6.1、§6.4、§6.8、§6.9） |
