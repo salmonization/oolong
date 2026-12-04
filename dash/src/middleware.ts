@@ -63,7 +63,7 @@ interface SessionUserRow {
   username: string;
   email: string | null;
   email_verified: number;
-  role: 'user' | 'operator';
+  role: 'user' | 'mod' | 'admin';
   totp_enabled: number;
   disabled: number;
   created_at: number;
@@ -120,19 +120,23 @@ export async function authMiddleware(c: Context<AppEnv>, next: Next) {
   return next();
 }
 
-export async function operatorMiddleware(c: Context<AppEnv>, next: Next) {
-  const user = c.get('user');
-  if (!user || user.role !== 'operator') {
-    return c.json({error: 'Forbidden'}, 403);
-  }
-  if (!user.totp_enabled) {
-    return c.json(
-      {
-        error: 'Two-factor authentication must be enabled for operator access',
-        code: '2fa_required',
-      },
-      403,
-    );
-  }
-  return next();
+// Admin and mod pages both need 2FA: an admin can change every node, and
+// a mod's routing rules reach every user (DESIGN.md §6.4).
+export function requireRole(...roles: AuthUser['role'][]) {
+  return async (c: Context<AppEnv>, next: Next) => {
+    const user = c.get('user');
+    if (!user || !roles.includes(user.role)) {
+      return c.json({error: 'Forbidden'}, 403);
+    }
+    if (!user.totp_enabled) {
+      return c.json(
+        {
+          error: 'Two-factor authentication must be enabled for this page',
+          code: '2fa_required',
+        },
+        403,
+      );
+    }
+    return next();
+  };
 }

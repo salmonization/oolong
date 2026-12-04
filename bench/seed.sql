@@ -30,13 +30,13 @@ SELECT printf('02%03d', i), printf('00000000-0000-4000-8000-%012d', i),
        0, 0, 0, CAST(strftime('%s', 'now') AS INTEGER) * 1000
 FROM n WHERE i <> 6;
 
--- 02001: operator, unlimited quota, some usage this month.
-UPDATE users SET role = 'operator' WHERE id = '02001';
+-- 02001: admin, unlimited quota, some usage this month.
+UPDATE users SET role = 'admin' WHERE id = '02001';
 UPDATE proxy_users SET quota_bytes = NULL, up_bytes = 1, down_bytes = 2
   WHERE user_id = '02001';
 -- 02002: account disabled.
 UPDATE users SET disabled = 1 WHERE id = '02002';
--- 02003: proxy blocked by the operator.
+-- 02003: proxy blocked by the admin.
 UPDATE proxy_users SET blocked = 1 WHERE user_id = '02003';
 -- 02004: over quota this month.
 UPDATE proxy_users SET quota_bytes = 1000, up_bytes = 600, down_bytes = 500

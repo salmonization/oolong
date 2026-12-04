@@ -14,7 +14,7 @@ import {
   validateAndMergeNodeSettings,
   validateNodeStatusRequirements,
 } from './db';
-import {authMiddleware, operatorMiddleware} from './middleware';
+import {authMiddleware, requireRole} from './middleware';
 import {
   AgentRow,
   AppEnv,
@@ -41,9 +41,9 @@ async function parseJson(
   }
 }
 
-const op = new Hono<AppEnv>();
+const admin = new Hono<AppEnv>();
 
-op.use('*', authMiddleware, operatorMiddleware);
+admin.use('*', authMiddleware, requireRole('admin'));
 
 // ─── Users ───────────────────────────────────────────────────────────────────
 
@@ -52,7 +52,7 @@ interface OpUserJoinRow {
   username: string;
   email: string | null;
   email_verified: number;
-  role: 'user' | 'operator';
+  role: 'user' | 'mod' | 'admin';
   totp_enabled: number;
   disabled: number;
   created_at: number;
@@ -65,8 +65,8 @@ interface OpUserJoinRow {
   proxy_created_at: number | null;
 }
 
-// GET /api/op/users
-op.get('/users', async c => {
+// GET /api/admin/users
+admin.get('/users', async c => {
   const period = currentPeriod();
   const {results} = await c.env.DB.prepare(
     `SELECT u.id, u.username, u.email, u.email_verified, u.role,
@@ -114,8 +114,8 @@ op.get('/users', async c => {
   return c.json({users});
 });
 
-// PATCH /api/op/users/:id
-op.patch('/users/:id', async c => {
+// PATCH /api/admin/users/:id
+admin.patch('/users/:id', async c => {
   const body = await parseJson(c);
   if (!body) {
     return c.json({error: 'Invalid JSON body'}, 400);
@@ -171,10 +171,10 @@ op.patch('/users/:id', async c => {
 
   // Update user.role
   if ('role' in body) {
-    if (body.role !== 'user' && body.role !== 'operator') {
-      return c.json({error: 'role must be user or operator'}, 400);
+    if (body.role !== 'user' && body.role !== 'mod' && body.role !== 'admin') {
+      return c.json({error: 'role must be user, mod or admin'}, 400);
     }
-    if (targetId === actor.id && body.role !== 'operator') {
+    if (targetId === actor.id && body.role !== 'admin') {
       return c.json({error: 'Cannot demote your own account'}, 400);
     }
     before.role = user.role;
@@ -283,8 +283,8 @@ op.patch('/users/:id', async c => {
   return c.json({ok: true});
 });
 
-// POST /api/op/users/:id/reset-token
-op.post('/users/:id/reset-token', async c => {
+// POST /api/admin/users/:id/reset-token
+admin.post('/users/:id/reset-token', async c => {
   const targetId = c.req.param('id');
   const actor = c.get('user');
 
@@ -328,8 +328,8 @@ interface InviteListRow {
   used_at: number | null;
 }
 
-// GET /api/op/invites
-op.get('/invites', async c => {
+// GET /api/admin/invites
+admin.get('/invites', async c => {
   const {results} = await c.env.DB.prepare(
     `SELECT i.code, i.created_by, c_u.username AS created_by_username,
             i.used_by, u_u.username AS used_by_username,
@@ -343,8 +343,8 @@ op.get('/invites', async c => {
   return c.json({invites: results});
 });
 
-// POST /api/op/invites
-op.post('/invites', async c => {
+// POST /api/admin/invites
+admin.post('/invites', async c => {
   const body = await parseJson(c);
   if (!body) {
     return c.json({error: 'Invalid JSON body'}, 400);
@@ -411,8 +411,8 @@ async function handleDeleteInvite(c: Context<AppEnv>, code: string) {
   return c.json({ok: true});
 }
 
-// DELETE /api/op/invites?code=...
-op.delete('/invites', async c => {
+// DELETE /api/admin/invites?code=...
+admin.delete('/invites', async c => {
   const code = c.req.query('code')?.trim();
   if (!code) {
     return c.json({error: 'Missing invite code'}, 400);
@@ -420,15 +420,15 @@ op.delete('/invites', async c => {
   return handleDeleteInvite(c, code);
 });
 
-// DELETE /api/op/invites/:code
-op.delete('/invites/:code', async c => {
+// DELETE /api/admin/invites/:code
+admin.delete('/invites/:code', async c => {
   return handleDeleteInvite(c, c.req.param('code'));
 });
 
 // ─── Agents ──────────────────────────────────────────────────────────────────
 
-// GET /api/op/agents
-op.get('/agents', async c => {
+// GET /api/admin/agents
+admin.get('/agents', async c => {
   const now = Date.now();
   const period = currentPeriod(new Date(now));
   const [settings, agentsRes, nodesRes] = await Promise.all([
@@ -475,8 +475,8 @@ op.get('/agents', async c => {
   return c.json({agents, sync_interval: settings.sync_interval});
 });
 
-// POST /api/op/agents
-op.post('/agents', async c => {
+// POST /api/admin/agents
+admin.post('/agents', async c => {
   const body = await parseJson(c);
   if (!body) {
     return c.json({error: 'Invalid JSON body'}, 400);
@@ -520,8 +520,8 @@ op.post('/agents', async c => {
   );
 });
 
-// POST /api/op/agents/:id/rotate
-op.post('/agents/:id/rotate', async c => {
+// POST /api/admin/agents/:id/rotate
+admin.post('/agents/:id/rotate', async c => {
   const agentId = c.req.param('id');
   const actor = c.get('user');
 
@@ -584,8 +584,8 @@ async function handleDeleteAgent(c: Context<AppEnv>, agentId: string) {
   return c.json({ok: true});
 }
 
-// DELETE /api/op/agents?id=...
-op.delete('/agents', async c => {
+// DELETE /api/admin/agents?id=...
+admin.delete('/agents', async c => {
   const id = c.req.query('id')?.trim();
   if (!id) {
     return c.json({error: 'Missing agent id'}, 400);
@@ -593,15 +593,15 @@ op.delete('/agents', async c => {
   return handleDeleteAgent(c, id);
 });
 
-// DELETE /api/op/agents/:id
-op.delete('/agents/:id', async c => {
+// DELETE /api/admin/agents/:id
+admin.delete('/agents/:id', async c => {
   return handleDeleteAgent(c, c.req.param('id'));
 });
 
 // ─── Nodes ───────────────────────────────────────────────────────────────────
 
-// GET /api/op/nodes
-op.get('/nodes', async c => {
+// GET /api/admin/nodes
+admin.get('/nodes', async c => {
   const period = currentPeriod();
   const {results} = await c.env.DB.prepare(
     'SELECT * FROM nodes ORDER BY sort ASC, id ASC',
@@ -610,8 +610,8 @@ op.get('/nodes', async c => {
   return c.json({nodes: results.map(n => formatNodeForApi(n, period))});
 });
 
-// POST /api/op/nodes
-op.post('/nodes', async c => {
+// POST /api/admin/nodes
+admin.post('/nodes', async c => {
   const body = await parseJson(c);
   if (!body) {
     return c.json({error: 'Invalid JSON body'}, 400);
@@ -762,8 +762,8 @@ op.post('/nodes', async c => {
   );
 });
 
-// PATCH /api/op/nodes/:id
-op.patch('/nodes/:id', async c => {
+// PATCH /api/admin/nodes/:id
+admin.patch('/nodes/:id', async c => {
   const body = await parseJson(c);
   if (!body) {
     return c.json({error: 'Invalid JSON body'}, 400);
@@ -923,8 +923,8 @@ op.patch('/nodes/:id', async c => {
   return c.json({ok: true, node: updated ? formatNodeForApi(updated) : null});
 });
 
-// DELETE /api/op/nodes/:id
-op.delete('/nodes/:id', async c => {
+// DELETE /api/admin/nodes/:id
+admin.delete('/nodes/:id', async c => {
   const nodeId = c.req.param('id');
   const actor = c.get('user');
 
@@ -959,14 +959,14 @@ op.delete('/nodes/:id', async c => {
 
 // ─── Settings ────────────────────────────────────────────────────────────────
 
-// GET /api/op/settings
-op.get('/settings', async c => {
+// GET /api/admin/settings
+admin.get('/settings', async c => {
   const settings = await getSettings(c.env.DB);
   return c.json({settings});
 });
 
-// PUT /api/op/settings
-op.put('/settings', async c => {
+// PUT /api/admin/settings
+admin.put('/settings', async c => {
   const body = await parseJson(c);
   if (!body) {
     return c.json({error: 'Invalid JSON body'}, 400);
@@ -1076,8 +1076,8 @@ interface AuditListRow extends AuditLogRow {
   actor_username: string | null;
 }
 
-// GET /api/op/audit
-op.get('/audit', async c => {
+// GET /api/admin/audit
+admin.get('/audit', async c => {
   const {results} = await c.env.DB.prepare(
     `SELECT a.id, a.actor_id, u.username AS actor_username,
             a.action, a.target, a.detail, a.created_at
@@ -1110,4 +1110,4 @@ op.get('/audit', async c => {
   return c.json({entries});
 });
 
-export default op;
+export default admin;

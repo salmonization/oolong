@@ -15,7 +15,7 @@ export interface AuthUser {
   username: string;
   email: string | null;
   email_verified: number;
-  role: 'user' | 'operator';
+  role: 'user' | 'mod' | 'admin';
   totp_enabled: number;
   disabled: number;
   created_at: number;
@@ -37,7 +37,7 @@ export interface UserRow {
   email: string | null;
   email_verified: number;
   password_hash: string | null;
-  role: 'user' | 'operator';
+  role: 'user' | 'mod' | 'admin';
   totp_secret: string | null;
   totp_enabled: number;
   recovery_codes: string | null;

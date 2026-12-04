@@ -21,7 +21,7 @@ import {
 before(seed);
 
 const USER = 7;
-const OPERATOR = 1;
+const ADMIN = 1;
 const SEEN_BY_USERS = [
   'a1-tuic',
   'a1-vless',
@@ -98,17 +98,17 @@ test('/sub/{token} picks the format by User-Agent', async () => {
   }
 });
 
-test('users get on nodes; the operator also gets test nodes', async () => {
+test('users get on nodes; the admin also gets test nodes', async () => {
   // Never: a2-tuic (off), a3-vless (no public_key), a3-tuic (no address).
   const user = await sub(`/sub/${subToken(USER)}/uri`);
   expectStatus(user, 200);
   assert.deepEqual(uriIds(user), SEEN_BY_USERS);
 
-  const op = await sub(`/sub/${subToken(OPERATOR)}/uri`);
+  const op = await sub(`/sub/${subToken(ADMIN)}/uri`);
   expectStatus(op, 200);
   assert.deepEqual(uriIds(op), [...SEEN_BY_USERS, 'a2-vless'].sort());
 
-  const opYaml = await sub(`/sub/${subToken(OPERATOR)}/mihomo`);
+  const opYaml = await sub(`/sub/${subToken(ADMIN)}/mihomo`);
   expectStatus(opYaml, 200);
   for (const id of ['a2-vless', ...SEEN_BY_USERS]) {
     assert.ok(opYaml.text.includes(JSON.stringify(labelOf(id))), id);
@@ -169,7 +169,7 @@ test('sets the subscription headers on every path', async () => {
 });
 
 test('reports an unlimited quota as total=0', async () => {
-  const res = await sub(`/sub/${subToken(OPERATOR)}/uri`);
+  const res = await sub(`/sub/${subToken(ADMIN)}/uri`);
   expectStatus(res, 200);
   assert.deepEqual(userinfo(res), {
     upload: '1',
@@ -276,7 +276,7 @@ test(
   {skip: MIHOMO_BIN ? false : 'set MIHOMO_BIN to run'},
   async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'oolong-bench-'));
-    for (const n of [USER, OPERATOR]) {
+    for (const n of [USER, ADMIN]) {
       const res = await sub(`/sub/${subToken(n)}/mihomo`);
       expectStatus(res, 200);
       const file = path.join(dir, `${n}.yaml`);

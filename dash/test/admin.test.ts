@@ -44,7 +44,7 @@ function apiJson(
 async function seedUserWithSession(opts: {
   id: string;
   username: string;
-  role: 'user' | 'operator';
+  role: 'user' | 'mod' | 'admin';
   totpEnabled: boolean;
 }) {
   const hash = await bcrypt.hash('password123', 10);
@@ -96,12 +96,12 @@ async function seedUserWithSession(opts: {
   return `__Host-session=${m[1]}`;
 }
 
-describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
+describe('/api/admin endpoints, 2FA guard, validation, and audit log', () => {
   beforeEach(async () => {
     await clearDb();
   });
 
-  it('requires role=operator AND totp_enabled=1 for /api/op/* (§6.4)', async () => {
+  it('requires role=admin AND totp_enabled=1 for /api/admin/* (§6.4)', async () => {
     const userCookie = await seedUserWithSession({
       id: 'u_reg',
       username: 'regular1',
@@ -111,35 +111,71 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
     const opNo2faCookie = await seedUserWithSession({
       id: 'u_op_no2fa',
       username: 'opno2fa',
-      role: 'operator',
+      role: 'admin',
       totpEnabled: false,
     });
     const opCookie = await seedUserWithSession({
       id: 'u_op_ok',
       username: 'opvalid',
-      role: 'operator',
+      role: 'admin',
       totpEnabled: true,
     });
+
+    const modCookie = await seedUserWithSession({
+      id: 'u_mod',
+      username: 'mod1',
+      role: 'mod',
+      totpEnabled: true,
+    });
+    expect(
+      (
+        await SELF.fetch(`${ORIGIN}/api/admin/settings`, {
+          headers: {Cookie: modCookie},
+        })
+      ).status,
+      'a mod is not an admin',
+    ).toBe(403);
+
+    // An admin can make a user a mod; unknown roles are refused
+    for (const [role, status] of [
+      ['mod', 200],
+      ['operator', 400],
+    ] as const) {
+      const res = await SELF.fetch(`${ORIGIN}/api/admin/users/u_reg`, {
+        method: 'PATCH',
+        headers: {
+          Cookie: opCookie,
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({role}),
+      });
+      expect(res.status, role).toBe(status);
+    }
+    const promoted = await env.DB.prepare(
+      "SELECT role FROM users WHERE id = 'u_reg'",
+    ).first<string>('role');
+    expect(promoted).toBe('mod');
 
     // Regular user forbidden
     expect(
       (
-        await SELF.fetch(`${ORIGIN}/api/op/settings`, {
+        await SELF.fetch(`${ORIGIN}/api/admin/settings`, {
           headers: {Cookie: userCookie},
         })
       ).status,
     ).toBe(403);
 
-    // Operator without 2FA gets 403 with code=2fa_required
-    const no2faRes = await SELF.fetch(`${ORIGIN}/api/op/settings`, {
+    // Admin without 2FA gets 403 with code=2fa_required
+    const no2faRes = await SELF.fetch(`${ORIGIN}/api/admin/settings`, {
       headers: {Cookie: opNo2faCookie},
     });
     expect(no2faRes.status).toBe(403);
     const no2faBody = (await no2faRes.json()) as {code: string};
     expect(no2faBody.code).toBe('2fa_required');
 
-    // Operator with 2FA succeeds
-    const okRes = await SELF.fetch(`${ORIGIN}/api/op/settings`, {
+    // Admin with 2FA succeeds
+    const okRes = await SELF.fetch(`${ORIGIN}/api/admin/settings`, {
       headers: {Cookie: opCookie},
     });
     expect(okRes.status).toBe(200);
@@ -148,14 +184,14 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
   it('manages agents, nodes, validation rules, revisions, and writes atomic audit logs', async () => {
     const opCookie = await seedUserWithSession({
       id: 'u_op1',
-      username: 'operator1',
-      role: 'operator',
+      username: 'admin1',
+      role: 'admin',
       totpEnabled: true,
     });
 
     // Create agent -> returns token once, stores sha256
     const createAgent = await apiJson(
-      '/api/op/agents',
+      '/api/admin/agents',
       'POST',
       {name: 'oregon'},
       opCookie,
@@ -175,7 +211,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
 
     // Rotate agent token updates token_hash
     const rotateRes = await apiJson(
-      `/api/op/agents/${agentBody.agent.id}/rotate`,
+      `/api/admin/agents/${agentBody.agent.id}/rotate`,
       'POST',
       {},
       opCookie,
@@ -186,7 +222,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
 
     // Reject invalid node id
     const badId = await apiJson(
-      '/api/op/nodes',
+      '/api/admin/nodes',
       'POST',
       {
         id: 'INVALID_ID',
@@ -200,7 +236,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
 
     // Reject invalid port
     const badPort = await apiJson(
-      '/api/op/nodes',
+      '/api/admin/nodes',
       'POST',
       {
         id: 'us-oregon-stable',
@@ -214,7 +250,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
 
     // Reject enabling vless node without server_names and dest (§5)
     const missingReq = await apiJson(
-      '/api/op/nodes',
+      '/api/admin/nodes',
       'POST',
       {
         id: 'us-oregon-stable',
@@ -229,7 +265,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
 
     // Create vless node in 'off' status succeeds with generated short_id
     const createVless = await apiJson(
-      '/api/op/nodes',
+      '/api/admin/nodes',
       'POST',
       {
         id: 'us-oregon-stable',
@@ -248,7 +284,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
 
     // Second vless node on same agent rejected
     const dupProto = await apiJson(
-      '/api/op/nodes',
+      '/api/admin/nodes',
       'POST',
       {
         id: 'us-oregon-vless2',
@@ -262,7 +298,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
 
     // Patching status to 'test' without server_names/dest still rejected
     const badEnable = await apiJson(
-      '/api/op/nodes/us-oregon-stable',
+      '/api/admin/nodes/us-oregon-stable',
       'PATCH',
       {status: 'test'},
       opCookie,
@@ -271,7 +307,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
 
     // Invalid xver rejected
     const badXver = await apiJson(
-      '/api/op/nodes/us-oregon-stable',
+      '/api/admin/nodes/us-oregon-stable',
       'PATCH',
       {settings: {xver: 5}},
       opCookie,
@@ -280,7 +316,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
 
     // Valid update sets status=on, increments revision, regenerates short_id
     const okPatch = await apiJson(
-      '/api/op/nodes/us-oregon-stable',
+      '/api/admin/nodes/us-oregon-stable',
       'PATCH',
       {
         label: 'US Oregon Stable',
@@ -307,7 +343,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
 
     // TUIC node requires server_name before status='on'
     const badTuic = await apiJson(
-      '/api/op/nodes',
+      '/api/admin/nodes',
       'POST',
       {
         id: 'us-oregon-fast',
@@ -321,7 +357,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
     expect(badTuic.status).toBe(400);
 
     const okTuic = await apiJson(
-      '/api/op/nodes',
+      '/api/admin/nodes',
       'POST',
       {
         id: 'us-oregon-fast',
@@ -336,7 +372,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
     expect(okTuic.status).toBe(201);
 
     // Verify audit log recorded all writes and leaked NO agent tokens
-    const auditRes = await SELF.fetch(`${ORIGIN}/api/op/audit`, {
+    const auditRes = await SELF.fetch(`${ORIGIN}/api/admin/audit`, {
       headers: {Cookie: opCookie},
     });
     expect(auditRes.status).toBe(200);
@@ -354,7 +390,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
 
     // Delete single node then delete agent (cascading remaining node)
     const delNode = await apiJson(
-      '/api/op/nodes/us-oregon-fast',
+      '/api/admin/nodes/us-oregon-fast',
       'DELETE',
       undefined,
       opCookie,
@@ -362,7 +398,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
     expect(delNode.status).toBe(200);
 
     const delAgent = await apiJson(
-      `/api/op/agents/${agentBody.agent.id}`,
+      `/api/admin/agents/${agentBody.agent.id}`,
       'DELETE',
       undefined,
       opCookie,
@@ -378,8 +414,8 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
   it('manages users, invites, and settings with audit logging', async () => {
     const opCookie = await seedUserWithSession({
       id: 'u_op2',
-      username: 'operator2',
-      role: 'operator',
+      username: 'admin2',
+      role: 'admin',
       totpEnabled: true,
     });
     const targetCookie = await seedUserWithSession({
@@ -391,7 +427,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
 
     // Activate proxy on behalf of target user + set quota
     const patchUser = await apiJson(
-      '/api/op/users/u_target',
+      '/api/admin/users/u_target',
       'PATCH',
       {activate: true, quota_bytes: 10737418240, blocked: false},
       opCookie,
@@ -400,7 +436,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
 
     // Reset target user's sub token
     const resetTok = await apiJson(
-      '/api/op/users/u_target/reset-token',
+      '/api/admin/users/u_target/reset-token',
       'POST',
       {},
       opCookie,
@@ -409,7 +445,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
 
     // Disable target user revokes their session
     const disableRes = await apiJson(
-      '/api/op/users/u_target',
+      '/api/admin/users/u_target',
       'PATCH',
       {disabled: true},
       opCookie,
@@ -420,9 +456,9 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
         .status,
     ).toBe(401);
 
-    // Operator cannot disable themselves
+    // Admin cannot disable themselves
     const selfDis = await apiJson(
-      '/api/op/users/u_op2',
+      '/api/admin/users/u_op2',
       'PATCH',
       {disabled: true},
       opCookie,
@@ -431,7 +467,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
 
     // Create & delete invite
     const invCreate = await apiJson(
-      '/api/op/invites',
+      '/api/admin/invites',
       'POST',
       {count: 2},
       opCookie,
@@ -441,7 +477,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
     expect(invBody.codes).toHaveLength(2);
 
     const invDel = await apiJson(
-      `/api/op/invites/${invBody.codes[0]}`,
+      `/api/admin/invites/${invBody.codes[0]}`,
       'DELETE',
       undefined,
       opCookie,
@@ -450,7 +486,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
 
     // Update settings
     const badSettings = await apiJson(
-      '/api/op/settings',
+      '/api/admin/settings',
       'PUT',
       {sync_interval: 10},
       opCookie,
@@ -458,7 +494,7 @@ describe('/api/op endpoints, 2FA guard, validation, and audit log', () => {
     expect(badSettings.status).toBe(400);
 
     const okSettings = await apiJson(
-      '/api/op/settings',
+      '/api/admin/settings',
       'PUT',
       {
         signup_mode: 'open',

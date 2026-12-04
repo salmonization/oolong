@@ -206,7 +206,7 @@ async function serve(c: Context<AppEnv>, format: Format) {
     return c.text('Not Found', 404);
   }
 
-  const statuses = user.role === 'operator' ? "('on', 'test')" : "('on')";
+  const statuses = user.role === 'admin' ? "('on', 'test')" : "('on')";
   const [nodes, settings] = await db.batch([
     db.prepare(
       `SELECT * FROM nodes WHERE status IN ${statuses} ORDER BY sort, id`,

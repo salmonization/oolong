@@ -4,7 +4,7 @@ CREATE TABLE users (
   email          TEXT UNIQUE COLLATE NOCASE,
   email_verified INTEGER NOT NULL DEFAULT 0,
   password_hash  TEXT,               -- bcrypt; NULL = cannot log in
-  role           TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'operator')),
+  role           TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'mod', 'admin')),
   totp_secret    TEXT,               -- AES-GCM(ENCRYPTION_KEY), chatroom format
   totp_enabled   INTEGER NOT NULL DEFAULT 0,
   recovery_codes TEXT,               -- JSON array of sha256(code + id + secret)
@@ -86,7 +86,7 @@ CREATE TABLE nodes (
   applied_revision INTEGER,
   last_error       TEXT,
   -- Monthly node totals, rolled over like proxy_users (§6.3). VPS
-  -- providers meter traffic per server, so operators need this even
+  -- providers meter traffic per server, so admins need this even
   -- though usage_daily is per user only.
   period           TEXT,
   up_bytes         INTEGER NOT NULL DEFAULT 0,

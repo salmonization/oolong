@@ -3,7 +3,7 @@ import agent from './agent';
 import auth from './auth';
 import me from './me';
 import {csrfMiddleware, securityHeadersMiddleware} from './middleware';
-import op from './op';
+import admin from './admin';
 import sub from './sub';
 import {AppEnv} from './types';
 
@@ -18,7 +18,7 @@ app.use('/api/*', csrfMiddleware);
 // Mount component routes
 app.route('/', auth);
 app.route('/api/me', me);
-app.route('/api/op', op);
+app.route('/api/admin', admin);
 app.route('/api/agent/v1', agent);
 app.route('/sub', sub);
 
