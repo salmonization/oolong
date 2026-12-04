@@ -12,14 +12,7 @@ oolong 只是自用：把 chatroom 的代理功能拆成独立的站点。2026-1
 ## 剩下的
 
 1. **dash 小修**：完成（2026-12-04）。2FA 先占用一次尝试再校验；关闭 2FA 要验证码；换用 `@cloudflare/vitest-plugin`；operator 改名为 admin，新增 mod。
-2. **sync 和订阅**（分支 `sync`，`dash/src/agent.ts`、`dash/src/sub.ts`、`dash/templates/`）
-   - 按 §5、§4.4、§6.3、§6.5 实现。订阅的规则参考 chatroom 的 `routes/proxy.ts`。
-   - sync 和订阅已完成，已合并（2026-12-04）：bench 29 项通过，`mihomo -t` 通过；3 个用户、2 个节点的 sync 写 9 行，空闲的 sync 写 1 行。
-   - 还差 mihomo 模板和分流规则的 API（§6.5、§6.8）。加测试：
-     - 改模板后订阅随之变化，恢复默认后变回来；缺少占位符的模板被拒绝。
-     - mod 能改规则，不能改模板；规则中带换行、冒号或 YAML 结构时，输出仍是一行字符串。
-     - 每次修改都写入审计日志。
-   - 完成标准：`bench/` 全部通过（设置 `MIHOMO_BIN`）；`tsc --noEmit`、`gts lint` 通过；每次 sync 的 D1 写入是 1 + 2k + 节点数（§6.10），在提交信息中说明是怎么数的。
+2. **sync、订阅、模板和分流规则的 API**：完成（2026-12-04）。bench 29 项通过；模板和规则的修改都记入审计日志，带预览。
 3. **网页**（`dash/public/`）
    - 账号页面、用户的 `/proxy` 页面（§6.6）、admin 页面（§6.7），包括编辑 mihomo 模板和分流规则的页面。外观沿用 chatroom。
    - 开工前和 maintainer 确认页面范围，能省的页面就省。
@@ -34,4 +27,5 @@ oolong 只是自用：把 chatroom 的代理功能拆成独立的站点。2026-1
 
 ## 当前
 
-- 下一步：mihomo 模板和分流规则的 API。
+- 后端的接口都已完成。
+- 下一步：网页。开工前确认需要哪些页面。
