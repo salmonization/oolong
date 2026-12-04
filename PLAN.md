@@ -21,7 +21,7 @@ oolong 只是自用：把 chatroom 的代理功能拆成独立的站点。2026-1
      - 每次修改都写入审计日志。
    - 完成标准：`bench/` 全部通过（设置 `MIHOMO_BIN`）；`tsc --noEmit`、`gts lint` 通过；每次 sync 的 D1 写入是 1 + 2k + 节点数（§6.10），在提交信息中说明是怎么数的。
 3. **网页**（`dash/public/`）
-   - 账号页面、用户的 `/proxy` 页面（§6.6）、operator 页面（§6.7），包括编辑 mihomo 模板和分流规则的页面。外观沿用 chatroom。
+   - 账号页面、用户的 `/proxy` 页面（§6.6）、admin 页面（§6.7），包括编辑 mihomo 模板和分流规则的页面。外观沿用 chatroom。
    - 开工前和 maintainer 确认页面范围，能省的页面就省。
    - 数据只用 `textContent` 或转义后插入；没有内联脚本（§6.9）。浏览器控制台中没有 CSP 报错。
 4. **迁移**（`dash/scripts/`，只在本机做）
