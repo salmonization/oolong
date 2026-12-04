@@ -170,7 +170,10 @@ export async function verifyUserTwoFactor(
   return {status: 'invalid'};
 }
 
-function twoFactorLockedResponse(c: Context<AppEnv>, lockedUntil: number) {
+export function twoFactorLockedResponse(
+  c: Context<AppEnv>,
+  lockedUntil: number,
+) {
   const retryAfter = Math.max(1, Math.ceil((lockedUntil - Date.now()) / 1000));
   c.header('Retry-After', String(retryAfter));
   return c.json(

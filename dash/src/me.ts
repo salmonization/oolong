@@ -2,7 +2,12 @@ import bcrypt from 'bcryptjs';
 import {Context, Hono} from 'hono';
 import {generateSecret, generateURI} from 'otplib';
 import QRCode from 'qrcode';
-import {isValidEmail, isValidPassword} from './auth';
+import {
+  isValidEmail,
+  isValidPassword,
+  twoFactorLockedResponse,
+  verifyUserTwoFactor,
+} from './auth';
 import {
   decrypt,
   encrypt,
@@ -285,23 +290,35 @@ me.post('/2fa/disable', async c => {
   }
 
   const password = typeof body.password === 'string' ? body.password : '';
-  if (!password) {
-    return c.json({error: 'Password is required'}, 400);
+  const code = typeof body.code === 'string' ? body.code : '';
+  // A stolen session plus the password must not be enough to drop 2FA
+  // (§6.4), so a TOTP or recovery code is required too.
+  if (!password || !code) {
+    return c.json({error: 'Password and 2FA code are required'}, 400);
   }
 
   const authUser = c.get('user');
-  const row = await c.env.DB.prepare(
-    'SELECT password_hash FROM users WHERE id = ?',
-  )
+  const row = await c.env.DB.prepare('SELECT * FROM users WHERE id = ?')
     .bind(authUser.id)
-    .first<Pick<UserRow, 'password_hash'>>();
+    .first<UserRow>();
   if (!row || !row.password_hash) {
     return c.json({error: 'Password verification unavailable'}, 400);
+  }
+  if (!row.totp_enabled) {
+    return c.json({error: '2FA is not enabled'}, 409);
   }
 
   const ok = await bcrypt.compare(password, row.password_hash);
   if (!ok) {
     return c.json({error: 'Incorrect password'}, 400);
+  }
+
+  const verification = await verifyUserTwoFactor(c, row, code);
+  if (verification.status === 'locked') {
+    return twoFactorLockedResponse(c, verification.lockedUntil);
+  }
+  if (verification.status !== 'ok') {
+    return c.json({error: 'Invalid 2FA code'}, 400);
   }
 
   await c.env.DB.prepare(

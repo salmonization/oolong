@@ -117,19 +117,21 @@ describe('/api/me endpoints', () => {
     const dupSetup = await apiJson('/api/me/2fa/setup', 'POST', {}, cookie);
     expect(dupSetup.status).toBe(409);
 
-    // Disable requires correct password
-    const badDisable = await apiJson(
-      '/api/me/2fa/disable',
-      'POST',
-      {password: 'wrongpass'},
-      cookie,
-    );
-    expect(badDisable.status).toBe(400);
+    // Disable requires the correct password and a 2FA code
+    for (const body of [
+      {password: 'wrongpass', code},
+      {password: 'password123'},
+      {password: 'password123', code: '000000'},
+    ]) {
+      const bad = await apiJson('/api/me/2fa/disable', 'POST', body, cookie);
+      expect(bad.status, JSON.stringify(body)).toBe(400);
+    }
 
+    // A recovery code works as well
     const okDisable = await apiJson(
       '/api/me/2fa/disable',
       'POST',
-      {password: 'password123'},
+      {password: 'password123', code: enableBody.recovery_codes[0]},
       cookie,
     );
     expect(okDisable.status).toBe(200);
