@@ -591,9 +591,14 @@ SQLite 计算 SET 中的各个表达式时看到的都是旧值，所以 CASE �
 **mihomo 模板**：分流规则、代理组和 DNS 配置从 chatroom `proxy.ts` 的硬编码字符串移到 `dash/templates/mihomo.yaml`，在构建时打包进 Worker。
 模板中用一个占位符表示节点列表。这个文件是默认模板。
 
-模板可以在网页上修改，不用重新部署。模板中有两个占位符：节点列表和分流规则。
+模板可以在网页上修改，不用重新部署。模板中有三种占位符，每个占位符单独占一行，展开后的每一行都沿用它的缩进：
 
-- **admin 改整个模板**（`/admin/template`）。修改后的模板存在 `settings` 表的 `mihomo_template` 中；没有这一项时用打包的默认模板。"恢复默认"就是删除这一项。保存时检查两个占位符各恰好出现一次，模板不超过 64 KiB。
+- `{{proxies}}`：各节点的条目，放在 `proxies:` 下面，恰好一次。
+- `{{node-names}}`：每个节点一行 `- "label"`，用在代理组里，次数不限。
+- `{{rules}}`：分流规则，恰好一次。
+
+
+- **admin 改整个模板**（`/admin/template`）。修改后的模板存在 `settings` 表的 `mihomo_template` 中；没有这一项时用打包的默认模板。"恢复默认"就是删除这一项。保存时检查 `{{proxies}}` 和 `{{rules}}` 各恰好出现一次，模板不超过 64 KiB。
 - **mod 和 admin 改分流规则**（`/mod/rules`）。规则存在 `settings` 表的 `mihomo_rules` 中，一行一条，例如 `DOMAIN-SUFFIX,openai.com,PROXY`，插在模板的规则占位符处，排在模板自带的规则之前。
   - 每行输出为 `- ` 加上 `JSON.stringify(行)`，所以规则写不出别的 YAML 结构。mod 改不了 `proxies`、`proxy-groups`、`dns` 等其他部分，也就加不了新代理，只能把流量分到模板中已有的代理组。
   - 保存时检查：不超过 2000 行、64 KiB；每行不为空、不含控制字符，至少有两个逗号。规则的类型和目标是否有效，Worker 不检查。
