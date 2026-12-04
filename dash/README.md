@@ -33,7 +33,7 @@ Common commands:
 | Run unit & Worker tests        | `npm test` (`vitest run`)                         |
 | Deploy to Cloudflare           | `npm run deploy` (`npx wrangler deploy`)          |
 
-Note: `npm test` runs in Miniflare (`@cloudflare/vitest-pool-workers`) with an isolated in-memory D1 database and does not require a `wrangler.toml` file.
+Note: `npm test` runs in Miniflare (`@cloudflare/vitest-plugin`) with an isolated in-memory D1 database and does not require a `wrangler.toml` file.
 
 ## Frontend Conventions (for T4)
 
